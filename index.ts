@@ -143,13 +143,14 @@ export function installInvestigation(pi: ExtensionAPI) {
     // Pi must apply the checkpoint result before it checks later calls in this batch.
     executionMode: settings.mode === "strict" ? "sequential" : undefined,
     promptGuidelines: ["On investigations, save expected vs actual behavior with investigation before reading code. Update when evidence changes. Keep notes in the tool."],
-    description: "Set objective first. Append facts (file:line), ruledOut (with reasons) and questions, one per line. Use resolved for exact question lines. Replace hypothesis and next. Empty input recalls notes. Use historyPage starting at 1 for full history.",
+    description: "Set objective first. Append facts (file:line), ruledOut (with reasons) and questions, one per line. Use resolved for exact question lines. Replace hypothesis and next. When changing hypothesis, give outcome and reason for the old one. Use reviewId for a later review. Empty input recalls notes. Use historyPage starting at 1 for full history.",
     parameters: Type.Object({
       objective: Type.Optional(Type.String()), facts: Type.Optional(Type.String()),
       hypothesis: Type.Optional(Type.String()), ruledOut: Type.Optional(Type.String()),
       next: Type.Optional(Type.String()), questions: Type.Optional(Type.String()),
-      resolved: Type.Optional(Type.String()),
-      historyPage: Type.Optional(Type.Integer({ minimum: 1 })),
+      resolved: Type.Optional(Type.String()), reviewId: Type.Optional(Type.Integer({ minimum: 1 })),
+      outcome: Type.Optional(Type.Union([Type.Literal("supported"), Type.Literal("contradicted"), Type.Literal("unresolved")])),
+      reason: Type.Optional(Type.String()), historyPage: Type.Optional(Type.Integer({ minimum: 1 })),
     }),
     async execute(_id, args) {
       const { historyPage, ...update } = args;
@@ -157,13 +158,13 @@ export function installInvestigation(pi: ExtensionAPI) {
         if (Object.keys(update).length) throw new Error("Request history separately from updates.");
         return { content: [{ type: "text", text: state.log.page(historyPage) }], details: {} };
       }
-      const { notes, changed } = state.log.prepare(update);
+      const { notes, changed, prompt } = state.log.prepare(update);
       if (changed && !notes.objective) throw new Error("Include the objective.");
       if (Object.values(update).some(value => typeof value === "string" && value.length > 1800)) {
         throw new Error("Limit each field to 1800 characters per update.");
       }
       const snapshot = recap(notes);
-      const status = "Checkpoint saved.";
+      const status = "Checkpoint saved." + prompt;
       if (changed && policy === "off") state.checkpoint(update);
       return {
         content: [{ type: "text", text: changed ? status : format(snapshot) || "No checkpoint yet." }],

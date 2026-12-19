@@ -168,6 +168,26 @@ test("evidence accumulates across checkpoints and survives branch replay with a 
   await assert.rejects(restored.execute({ historyPage: 1, next: "mixed" }));
 });
 
+test("hypothesis reviews and open questions follow the active branch", async () => {
+  const hooks = setup("investigate");
+  const first = await save(hooks, { objective: "why", hypothesis: "race", questions: "when?\nwhy?" });
+  const second = await save(hooks, { hypothesis: "cache", resolved: "when?" });
+  assert.match(second.message.content[0].text, /Review hypothesis #1/);
+  assert.equal(second.message.details.checkpoint.questions, "why?");
+  await assert.rejects(hooks.execute({ reviewId: 4, outcome: "supported", reason: "test" }));
+  await assert.rejects(hooks.execute({ resolved: "unknown?" }));
+  await assert.rejects(hooks.execute({ reviewId: 1, outcome: "contradicted" }));
+  await save(hooks, { reviewId: 1, outcome: "contradicted", reason: "single thread" });
+  await save(hooks, { hypothesis: "stale cache", outcome: "supported", reason: "trace" });
+  const page = (await hooks.execute({ historyPage: 1 })).content[0].text;
+  assert.match(page, /#1 contradicted: race \(single thread\)/);
+  assert.match(page, /#2 supported: cache/);
+  let display;
+  await hooks.command("history 1", { ui: { notify(text) { display = text; } } });
+  assert.equal(display, page);
+  hooks.session_tree({}, { sessionManager: { getBranch: () => [first, second] } });
+  assert.doesNotMatch((await hooks.execute({ historyPage: 1 })).content[0].text, /single thread/);
+});
 
 test("legacy snapshots recover earlier evidence and session-only reviews remain private", async () => {
   const hooks = setup("investigate");

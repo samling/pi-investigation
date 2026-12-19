@@ -84,7 +84,7 @@ The extension keeps the previous value of each field that the agent omits.
 | `ruledOut` | Adds excluded causes and the reasons for each exclusion |
 | `questions` | Adds open questions |
 | `resolved` | Deletes open questions that match the supplied text |
-| `hypothesis` | Replaces the current explanation |
+| `hypothesis` | Replaces the current explanation and records the previous explanation |
 | `next` | Replaces the next check |
 
 Use one line per fact, excluded cause or question.
@@ -95,6 +95,35 @@ An empty call returns a recap of up to 1,800 characters.
 The extension keeps earlier evidence even when the recap omits it.
 Enter `/investigation history 1` to read the first page of the history.
 The agent can request the same page with `{"historyPage": 1}`.
+
+### Review a previous hypothesis
+
+When the agent replaces a hypothesis, it can record the outcome and the reason in the same call.
+The outcome applies to the previous hypothesis.
+
+```json
+{
+  "hypothesis": "The cache contains stale pixels.",
+  "outcome": "contradicted",
+  "reason": "The trace shows that a single thread performs both writes."
+}
+```
+
+If the agent omits the outcome, the extension marks the previous hypothesis as unresolved.
+It asks the agent for a review without blocking other calls.
+The agent can submit a review later with the ID from the history.
+
+```json
+{
+  "reviewId": 1,
+  "outcome": "unresolved",
+  "reason": "The trace does not show the order of the writes."
+}
+```
+
+The extension accepts `supported`, `contradicted` and `unresolved`.
+It counts changes in hypothesis text, including changes in wording.
+The extension keeps questions and reviews in the current session.
 
 ## Choose a storage policy
 
