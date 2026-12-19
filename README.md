@@ -117,7 +117,7 @@ The extension checks whether the notes changed. It does not check their accuracy
 
 ## How checkpoints work
 
-The agent calls `investigation` to save a checkpoint. Each text field accepts up to 1,800 characters per call.
+The agent calls `investigation` to save a checkpoint. Each call accepts up to 2,000 characters in `facts` and 1,800 characters in each other text field.
 The extension keeps the previous value of each field that the agent omits.
 
 | Field | How the extension applies the update |

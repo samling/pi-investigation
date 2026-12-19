@@ -54,7 +54,19 @@ test("branch restore excludes abandoned checkpoints and partial updates preserve
   hooks.session_tree({}, { sessionManager: { getBranch: () => [entry] } });
   const result = await hooks.execute({ next: "verify" });
   assert.deepEqual(result.details.checkpoint, { objective: "first", facts: "a.c:21", next: "verify" });
-  await assert.rejects(hooks.execute({ facts: "x".repeat(1801) }));
+  await assert.rejects(hooks.execute({ next: "x".repeat(1801) }), /next from 1801 to 1800/);
+});
+
+test("long facts stay in history without increasing the recap limit", async () => {
+  const hooks = setup("gated");
+  const facts = "start " + "a".repeat(1990) + " end";
+  const saved = await save(hooks, { objective: "diagnose", facts });
+  assert.equal(saved.message.details.update.facts, facts);
+  assert.ok((await hooks.execute({})).content[0].text.length <= 1800);
+  assert.match((await hooks.execute({ historyPage: 1 })).content[0].text, /start /);
+  assert.match((await hooks.execute({ historyPage: 2 })).content[0].text, / end/);
+  await assert.rejects(hooks.execute({ facts: facts + "!", next: "discard" }), /facts from 2001 to 2000/);
+  assert.doesNotMatch((await hooks.execute({})).content[0].text, /discard/);
 });
 
 test("stages add nudges, recaps, then overlap detection for shifted ranges", async () => {

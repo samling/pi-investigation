@@ -10,6 +10,8 @@ import { loadSettings, modes, requiresCheckpoint } from "./settings.ts";
 
 export { modes };
 type Message = MessageEndEvent["message"];
+const fieldLimit = 1800;
+const factsLimit = 2000;
 const reminderType = "investigation-reminder";
 const marker = "\n[Investigation] ";
 const blockedReason = "Update investigation with current evidence and next check before continuing.";
@@ -269,14 +271,14 @@ export function installInvestigation(pi: ExtensionAPI) {
     ],
     description: (settings.mode === "strict"
       ? "After the first substantive checkpoint, keep a hypothesis and a test in next. Except when resolving, explain a missing hypothesis in insufficientEvidence. "
-      : "") + "Set objective once. Send only changes. Limit each field to 1800 characters. " +
+      : "") + `Set objective once. Send only changes. Limit each field to ${fieldLimit} characters except facts. ` +
       "Append facts (file:line), ruledOut (with reasons) and questions, one per line. Use resolved for exact question lines. " +
       "For replace, give the old outcome and reason. Use unresolved if uncertain. " +
       "For resolve, give supported or contradicted and a reason. Use reviewId separately for older hypotheses. " +
       "Empty input recalls notes. Use historyPage starting at 1 for full history.",
     parameters: Type.Object({
       objective: Type.Optional(Type.String({ description: "Omit after the first save unless the goal changes." })),
-      facts: Type.Optional(Type.String({ description: "Only new evidence." })),
+      facts: Type.Optional(Type.String({ description: `Only new evidence. Maximum ${factsLimit} characters.` })),
       insufficientEvidence: Type.Optional(Type.String()),
       hypothesisAction: Type.Optional(Type.Union([Type.Literal("refine"), Type.Literal("replace"), Type.Literal("resolve")], {
         description: "Omit for the first hypothesis. Use refine for the same cause, replace for a different cause, resolve to close.",
@@ -293,11 +295,14 @@ export function installInvestigation(pi: ExtensionAPI) {
         if (Object.keys(update).length) throw new Error("Request history separately from updates.");
         return { content: [{ type: "text", text: state.log.page(historyPage) }], details: {} };
       }
+      for (const [field, value] of Object.entries(update)) {
+        const limit = field === "facts" ? factsLimit : fieldLimit;
+        if (typeof value === "string" && value.length > limit) {
+          throw new Error(`No changes saved. Shorten ${field} from ${value.length} to ${limit} characters or fewer.`);
+        }
+      }
       const { notes, changed, prompt } = state.log.prepare(update, settings.mode === "strict");
       if (changed && !notes.objective) throw new Error("Include the objective.");
-      if (Object.values(update).some(value => typeof value === "string" && value.length > 1800)) {
-        throw new Error("Limit each field to 1800 characters per update.");
-      }
       const snapshot = recap(notes);
       const status = "Checkpoint saved." + prompt;
       if (changed && policy === "off") state.checkpoint(update);
