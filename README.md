@@ -93,7 +93,7 @@ Select a mode in the file or with `PI_WORKING_METHOD`. Each mode includes all fe
 | --- | --- |
 | `checkpoint` | The extension provides the `investigation` tool and tracks usage. |
 | `nudge` | It adds a reminder after approximately 8,000 new tokens and a stronger reminder at 16,000. |
-| `recap` | It includes the current notes in each scheduled reminder. |
+| `recap` | It includes a recap in the first scheduled reminder after each save. |
 | `investigate` | It flags repeated output from `read` and `bash`. |
 | `gated` | It blocks other tools after approximately 24,000 tokens without a change to the notes. Hypotheses and reviews are optional. |
 | `strict` | It also checks for a hypothesis or an evidence gap, a next check and a review of each hypothesis the agent replaces or clears. |
@@ -104,6 +104,8 @@ Each call in a parallel batch counts separately. The call count does not trigger
 Pi sends at most one reminder after all tool results in a turn.
 A scheduled reminder asks the agent to call `investigation` next and identifies the fields to update.
 A checkpoint that changes the notes cancels earlier reminders in that turn.
+In modes with recaps, later reminders include up to 240 characters of the planned check if one exists.
+After Pi compacts or resumes the session, the next scheduled reminder includes the recap again.
 The extension never edits project files or Git exclusions.
 
 Use `gated` or `strict` only if the agent can call `investigation`.

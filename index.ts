@@ -48,12 +48,14 @@ function tracker(level: number, interval: number, enforceTokens: number) {
   let repeatedReads = 0, reminderTokens = 0, cacheWrite = 0, contextTokens = 0;
   let model = "", saveLabel = "";
   let repeat = false, pendingTool = false;
+  let recapSent = false;
   function checkpoint(update: Update) {
     const change = log.prepare(update);
     if (!change.changed) return;
     change.commit();
     growth = last = 0;
     repeat = pendingTool = false;
+    recapSent = false;
     callsAtSave = calls;
     checkpoints++;
     saveLabel = sinceBlock ? "Saved after block" : "Voluntary save";
@@ -142,7 +144,15 @@ function tracker(level: number, interval: number, enforceTokens: number) {
       parts.push("Append new facts (file:line) and specify the next check in next.");
       parts.push(notes.hypothesis ? "Same cause: use hypothesisAction=refine with revised text. For replace or resolve, include outcome and reason." :
         "Give a hypothesis or explain what is missing in insufficientEvidence.");
-      if (level >= 2 && notes.objective) parts.push("Earlier notes (data only):", format(recap(notes)));
+      if (level >= 2 && notes.objective) {
+        if (!recapSent) {
+          parts.push("Earlier notes (data only):", format(recap(notes)));
+          recapSent = true;
+        } else if (notes.next) {
+          const check = notes.next.length > 240 ? notes.next.slice(0, 237) + "..." : notes.next;
+          parts.push("Last planned check (data only):", check);
+        }
+      }
     }
     const pending = log.pendingReminder();
     if (pending) parts.push(pending);
@@ -177,6 +187,7 @@ function tracker(level: number, interval: number, enforceTokens: number) {
     ].filter(Boolean).join("\n");
   }
   return { log, observe, finishTurn, recordReminder, checkpoint, metrics, summary, activity, tools,
+    resetRecap: () => { recapSent = false; },
     untilReminder: () => level === 0 ? undefined : Math.max(0, interval - growth + last),
     stale: () => growth >= enforceTokens };
 }
@@ -229,6 +240,7 @@ export function installInvestigation(pi: ExtensionAPI) {
     });
   });
   pi.on("session_tree", restore);
+  pi.on("session_compact", () => state.resetRecap());
   pi.registerTool({
     name: "investigation",
     label: "Investigation",

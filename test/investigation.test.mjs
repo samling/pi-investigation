@@ -69,6 +69,23 @@ test("stages add nudges, recaps, then overlap detection for shifted ranges", asy
   }
 });
 
+test("repeat reminders retain the planned check and restore the recap after changes or compaction", async () => {
+  const hooks = setup("gated");
+  const entry = await save(hooks, { objective: "goal", facts: "file:1", next: "trace " + "x".repeat(400) });
+  assert.match(toolTurn(hooks), /Earlier notes.*file:1/s);
+  const second = toolTurn(hooks);
+  assert.doesNotMatch(second, /Earlier notes|file:1/);
+  assert.match(second, /Last planned check .*\ntrace x{231}\.\.\./);
+  await save(hooks, { facts: "file:1" });
+  assert.doesNotMatch(toolTurn(hooks), /Earlier notes/);
+  hooks.session_compact();
+  assert.match(toolTurn(hooks), /Earlier notes/);
+  const changed = await save(hooks, { facts: "file:2" });
+  assert.match(toolTurn(hooks), /Earlier notes.*file:2/s);
+  hooks.session_start({}, { sessionManager: { getBranch: () => [entry, changed] } });
+  assert.match(toolTurn(hooks), /Earlier notes.*file:2/s);
+});
+
 test("the ten-call instruction applies to reminder modes without adding a gate", () => {
   for (const mode of ["checkpoint", "nudge", "recap", "investigate", "gated", "strict"]) {
     const tools = {};
