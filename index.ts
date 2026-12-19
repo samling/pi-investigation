@@ -137,6 +137,8 @@ export function installInvestigation(pi: ExtensionAPI) {
   pi.registerTool({
     name: "investigation",
     label: "Investigation",
+    // Pi must apply the checkpoint result before it checks later calls in this batch.
+    executionMode: settings.mode === "strict" ? "sequential" : undefined,
     promptGuidelines: ["On investigations, save expected vs actual behavior with investigation before reading code. Update when evidence changes. Keep notes in the tool."],
     description: "Save session notes. Set objective first. Replace only changed fields. Cite file:line in facts, include reasons in ruledOut and a discriminating check in next. Empty input recalls notes. Max 1800 characters total.",
     parameters: Type.Object({
@@ -174,7 +176,7 @@ export function installInvestigation(pi: ExtensionAPI) {
       return { message: { ...message, content: [...message.content, { type: "text", text: reminder }] } };
     }
   });
-  if (level === 4) pi.on("tool_call", event => {
+  if (settings.mode === "strict") pi.on("tool_call", event => {
     if (event.toolName !== "investigation" && state.stale()) {
       return { block: true, reason: "Update investigation with current evidence and next check before continuing." };
     }

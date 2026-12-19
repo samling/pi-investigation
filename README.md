@@ -66,6 +66,10 @@ Select a mode in the file or with `PI_WORKING_METHOD`. Each mode includes all fe
 The extension adds reminders to new tool results. It never edits project files or Git exclusions.
 
 Use `strict` only if the agent can call `investigation`.
+In strict mode, Pi runs calls in order when a batch includes `investigation`.
+Place the checkpoint first so later calls can use the updated notes.
+A failed update or a call that leaves the notes unchanged does not release the block.
+
 The extension checks whether the notes changed. It does not check their accuracy or block the final response.
 
 ## How checkpoints work

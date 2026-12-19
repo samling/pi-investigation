@@ -13,14 +13,17 @@ process.env.PI_INVESTIGATION_STORAGE = "session";
 process.on("exit", () => rmSync(temp, { recursive: true, force: true }));
 const { default: install } = await import("../index.ts");
 
-function setup(mode) {
+function setup(mode, tools = {}) {
   if (mode === undefined) delete process.env.PI_WORKING_METHOD;
   else process.env.PI_WORKING_METHOD = mode;
   const hooks = {};
   install({
     on(name, handler) { hooks[name] = handler; },
     registerCommand() {},
-    registerTool(tool) { hooks[tool.name === "investigation" ? "execute" : tool.name] = args => tool.execute("call", args); },
+    registerTool(tool) {
+      tools[tool.name] = tool;
+      hooks[tool.name === "investigation" ? "execute" : tool.name] = args => tool.execute("call", args);
+    },
   });
   return hooks;
 }
@@ -58,6 +61,14 @@ test("stages add nudges, recaps, then overlap detection for shifted ranges", asy
     assert.equal(!!result?.message.content.at(-1).text.includes("diagnose"), ["recap","investigate"].includes(mode));
     const repeat = hooks.message_end({ message: read(fixture.slice(3, 240)) });
     assert.equal(!!repeat, mode === "investigate");
+  }
+});
+
+test("only strict checkpoints require sequential batches", () => {
+  for (const mode of ["checkpoint", "nudge", "recap", "investigate", "strict"]) {
+    const tools = {};
+    setup(mode, tools);
+    assert.equal(tools.investigation.executionMode, mode === "strict" ? "sequential" : undefined);
   }
 });
 
