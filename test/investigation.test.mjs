@@ -317,7 +317,9 @@ test("refinements preserve revisions and review IDs across resume and branching"
   const second = await save(hooks, { hypothesisAction: "refine", hypothesis: "write race" });
   const third = await save(hooks, { hypothesisAction: "refine", hypothesis: "two writers" });
   assert.equal(third.message.content[0].text, "Checkpoint saved.");
-  assert.match(toolTurn(hooks), /hypothesisAction=refine/);
+  const guidance = toolTurn(hooks);
+  assert.match(guidance, /"hypothesisAction":"refine"/);
+  assert.match(guidance, /Omit unchanged fields/);
   const replaced = await save(hooks, { hypothesisAction: "replace", hypothesis: "cache" });
   assert.match(replaced.message.content[0].text, /Review hypothesis #1/);
   const branch = [first, second, third, replaced];

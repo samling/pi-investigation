@@ -141,8 +141,9 @@ function tracker(level: number, interval: number, enforceTokens: number) {
         "Make investigation your next tool call. Record new findings.");
       parts.push(`${count} tool ${count === 1 ? "call" : "calls"} ${since}.`);
       if (!notes.objective) parts.push("Set objective with expected and actual behavior.");
-      parts.push("Append new facts (file:line) and specify the next check in next.");
-      parts.push(notes.hypothesis ? "Same cause: use hypothesisAction=refine with revised text. For replace or resolve, include outcome and reason." :
+      else parts.push("Omit unchanged fields.");
+      parts.push("Append only new facts (file:line). Put the next check in next.");
+      parts.push(notes.hypothesis ? "For the same cause, send {\"hypothesisAction\":\"refine\",\"hypothesis\":\"...\"}. For replace or resolve, include outcome and reason." :
         "Give a hypothesis or explain what is missing in insufficientEvidence.");
       if (level >= 2 && notes.objective) {
         if (!recapSent) {
@@ -251,11 +252,18 @@ export function installInvestigation(pi: ExtensionAPI) {
     ],
     description: (settings.mode === "strict"
       ? "After the first substantive checkpoint, keep a hypothesis and a test in next. Except when resolving, explain a missing hypothesis in insufficientEvidence. "
-      : "") + "Set objective first. Append facts (file:line), ruledOut (with reasons) and questions, one per line. Use resolved for exact question lines. Set the first hypothesis without hypothesisAction. Same cause: use hypothesisAction=refine with revised hypothesis. Different cause: use replace with new hypothesis and old outcome and reason (unresolved if uncertain). To close without replacement, use resolve with supported or contradicted outcome and reason. Use reviewId separately for older hypotheses. Empty input recalls notes. Use historyPage starting at 1 for full history.",
+      : "") + "Set objective once. Send only changes. Limit each field to 1800 characters. " +
+      "Append facts (file:line), ruledOut (with reasons) and questions, one per line. Use resolved for exact question lines. " +
+      "For replace, give the old outcome and reason. Use unresolved if uncertain. " +
+      "For resolve, give supported or contradicted and a reason. Use reviewId separately for older hypotheses. " +
+      "Empty input recalls notes. Use historyPage starting at 1 for full history.",
     parameters: Type.Object({
-      objective: Type.Optional(Type.String()), facts: Type.Optional(Type.String()),
+      objective: Type.Optional(Type.String({ description: "Omit after the first save unless the goal changes." })),
+      facts: Type.Optional(Type.String({ description: "Only new evidence." })),
       insufficientEvidence: Type.Optional(Type.String()),
-      hypothesisAction: Type.Optional(Type.Union([Type.Literal("refine"), Type.Literal("replace"), Type.Literal("resolve")])),
+      hypothesisAction: Type.Optional(Type.Union([Type.Literal("refine"), Type.Literal("replace"), Type.Literal("resolve")], {
+        description: "Omit for the first hypothesis. Use refine for the same cause, replace for a different cause, resolve to close.",
+      })),
       hypothesis: Type.Optional(Type.String()), ruledOut: Type.Optional(Type.String()),
       next: Type.Optional(Type.String()), questions: Type.Optional(Type.String()),
       resolved: Type.Optional(Type.String()), reviewId: Type.Optional(Type.Integer({ minimum: 1 })),
