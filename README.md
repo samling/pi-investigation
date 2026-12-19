@@ -112,6 +112,8 @@ Use `gated` or `strict` only if the agent can call `investigation`.
 In both modes, Pi runs calls in order when a batch includes `investigation`.
 Place the checkpoint first so later calls can use the updated notes.
 A failed update or a call that leaves the notes unchanged does not release the block.
+If the agent has facts but has never saved a hypothesis, the block asks for a suspected cause or missing evidence.
+The request stops when the agent records either one. In `gated` mode, new facts alone still release the block.
 
 The extension checks whether the notes changed. It does not check their accuracy or block the final response.
 

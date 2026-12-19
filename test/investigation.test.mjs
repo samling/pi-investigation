@@ -188,6 +188,31 @@ test("gated mode requires changed notes but allows facts alone and deferred revi
   assert.deepEqual(metrics.pendingReviews, [1]);
 });
 
+test("a block requests the first hypothesis without requiring it in gated mode", async () => {
+  const hooks = setup("gated");
+  const first = await save(hooks, { objective: "why", facts: "one" });
+  const batch = read(["x".repeat(96000)]);
+  const denied = () => {
+    hooks.message_end({ message: batch });
+    return hooks.tool_call({ toolName: "bash" }).reason;
+  };
+  const reason = denied();
+  assert.match(reason, /hypothesis.*next.*insufficientEvidence/);
+  const block = { ...read([reason]), isError: true };
+  hooks.message_end({ message: block });
+  const second = await save(hooks, { facts: "two" });
+  const branch = [first, { type: "message", message: batch }, { type: "message", message: block }, second];
+  hooks.session_start({}, { sessionManager: { getBranch: () => branch } });
+  assert.equal((await report(hooks)).enforced, 1);
+  assert.equal(hooks.tool_call({ toolName: "bash" }), undefined);
+  await save(hooks, { insufficientEvidence: "need trace" });
+  assert.doesNotMatch(denied(), /hypothesis/);
+  await save(hooks, { hypothesis: "race" });
+  assert.doesNotMatch(denied(), /hypothesis/);
+  await save(hooks, { hypothesisAction: "resolve", outcome: "supported", reason: "trace" });
+  assert.doesNotMatch(denied(), /hypothesis/);
+});
+
 test("only changed notes release strict gate, including on resume", async () => {
   const hooks = setup("strict");
   const entry = await save(hooks, { objective: "test" });

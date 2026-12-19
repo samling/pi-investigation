@@ -15,6 +15,8 @@ const factsLimit = 2000;
 const reminderType = "investigation-reminder";
 const marker = "\n[Investigation] ";
 const blockedReason = "Update investigation with current evidence and next check before continuing.";
+const missingHypothesisReason = "Call investigation before continuing. Put the suspected cause in hypothesis and a test in next. " +
+  "If the cause is unclear, identify the missing evidence in insufficientEvidence.";
 const tokens = (text: string) => Math.ceil(text.length / 4);
 
 // Count repeated blocks of output, including source read through shell commands.
@@ -99,7 +101,7 @@ function tracker(level: number, interval: number, enforceTokens: number) {
     const content = m.content.filter(c => c.type === "text").map(c => c.text);
     const saved = content.at(-1)?.startsWith(marker) ? content.pop() : undefined;
     const text = content.join("\n");
-    if (m.isError && text === blockedReason) {
+    if (m.isError && (text === blockedReason || text === missingHypothesisReason)) {
       event.label = "Blocked";
       blockedCalls++;
       sinceBlock = true;
@@ -197,7 +199,13 @@ function tracker(level: number, interval: number, enforceTokens: number) {
   return { log, observe, finishTurn, recordReminder, checkpoint, metrics, summary, activity, tools,
     resetRecap: () => { recapSent = false; },
     untilReminder: () => level === 0 ? undefined : Math.max(0, interval - growth + last),
-    stale: () => growth >= enforceTokens };
+    blockReason() {
+      if (growth < enforceTokens) return;
+      const notes = log.notes();
+      return firstHypothesisCall === null && notes.facts && !notes.insufficientEvidence
+        ? missingHypothesisReason : blockedReason;
+    },
+  };
 }
 
 export type Tracker = ReturnType<typeof tracker>;
@@ -334,9 +342,9 @@ export function installInvestigation(pi: ExtensionAPI) {
     return { entries: [{ type: "custom_message", customType: reminderType, content, display: false }] };
   });
   if (gated) pi.on("tool_call", event => {
-    if (event.toolName !== "investigation" && state.stale()) {
-      return { block: true, reason: blockedReason };
-    }
+    if (event.toolName === "investigation") return;
+    const reason = state.blockReason();
+    if (reason) return { block: true, reason };
   });
   pi.registerCommand("investigation", {
     description: "View live checkpoints, tool activity and notes. Options: summary, history [page], export.",
