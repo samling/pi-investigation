@@ -551,6 +551,35 @@ test("offline reports follow the saved branch without emitting notes or changing
   assert.equal(readFileSync(path, "utf8"), transcript);
 });
 
+test("group reports count worker usage once and reject unrelated sessions", () => {
+  const writeSession = (id, output, parentSession) => {
+    const path = join(temp, id + ".jsonl");
+    const timestamp = new Date().toISOString();
+    const rows = [
+      { type: "session", version: 3, id, timestamp, cwd: temp, parentSession },
+      { type: "message", id: "m-" + id, parentId: null, timestamp, message: {
+        role: "assistant", model: "test", content: [], timestamp: Date.now(),
+        usage: { input: 5, output, cacheRead: 3, cacheWrite: 0, totalTokens: 8 + output },
+      } },
+    ];
+    writeFileSync(path, rows.map(row => JSON.stringify(row)).join("\n"));
+    return path;
+  };
+  const parent = writeSession("main", 10);
+  const a = writeSession("first", 20, parent);
+  const b = writeSession("second", 30, parent);
+  const group = (...paths) => execFileSync(process.execPath, ["scripts/report.mjs", "--group", ...paths],
+    { encoding: "utf8", stdio: "pipe" });
+  const stats = JSON.parse(group(parent, a, b));
+  assert.equal(stats.parent.output, 10);
+  assert.equal(stats.workers.length, 2);
+  assert.equal(stats.totals.output, 60);
+  assert.equal(stats.totals.input, 15);
+  assert.equal(stats.totals.elapsedSeconds, undefined);
+  assert.throws(() => group(parent, a, a), /Duplicate session/);
+  assert.throws(() => group(a, b), /does not reference/);
+});
+
 test("metrics count real blocks and reminders once, omit notes and survive replay", async () => {
   const hooks = setup("strict");
   const entries = [];

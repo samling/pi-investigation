@@ -117,6 +117,15 @@ The request stops when the agent records either one. In `gated` mode, new facts 
 
 The extension checks whether the notes changed. It does not check their accuracy or block the final response.
 
+### Delegate independent searches
+
+If the parent maintains the notes, exclude this extension from workers that cannot save checkpoints.
+Otherwise, a worker can reach the token limit and lose access to its search tools.
+
+In `gated` and `strict` modes, save the parent checkpoint in a separate batch before you start workers.
+If the batch includes `investigation`, Pi can run the worker requests one at a time.
+Send independent worker requests together in the next batch.
+
 ## How checkpoints work
 
 The agent calls `investigation` to save a checkpoint. Each call accepts up to 2,000 characters in `facts` and 1,800 characters in each other text field.
@@ -311,6 +320,16 @@ The command reads the last saved branch in each Pi session. It prints one JSON r
 It does not start a model or change the transcripts. The records exclude note text and tool output.
 Record the mode, storage policy and thresholds separately. Pi does not always save these settings in the transcript.
 If storage was off, Pi cannot restore the checkpoint contents.
+
+To include direct workers, supply the parent transcript first. List each worker transcript once.
+
+```sh
+node scripts/report.mjs --group parent.jsonl worker-a.jsonl worker-b.jsonl
+```
+
+The group report shows separate counters for the parent and each worker.
+It adds token use, calls and turns across the supplied sessions. It does not add elapsed times because workers can run concurrently.
+Use independent worker transcripts. A fork that copies earlier messages can count the same work twice.
 
 ### Interpret the counters
 
