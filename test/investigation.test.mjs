@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,7 +14,8 @@ process.on("exit", () => rmSync(temp, { recursive: true, force: true }));
 const { default: install } = await import("../index.ts");
 
 function setup(mode) {
-  process.env.PI_WORKING_METHOD = mode;
+  if (mode === undefined) delete process.env.PI_WORKING_METHOD;
+  else process.env.PI_WORKING_METHOD = mode;
   const hooks = {};
   install({
     on(name, handler) { hooks[name] = handler; },
@@ -125,4 +126,48 @@ test("session, off and non-persistent runs stay isolated", async () => {
     assert.match((await hooks.execute({})).content[0].text, /secret/);
   }
   assert.deepEqual(await output(launch(cwd, "fresh").list_investigations({})), []);
+});
+
+const settingsPath = join(agent, "investigation.json");
+
+test("file defaults activate the extension and configure both thresholds", () => {
+  delete process.env.PI_INVESTIGATION_STORAGE;
+  assert.deepEqual(setup(), {});
+  writeFileSync(settingsPath, JSON.stringify({
+    mode: "strict", storage: "session", checkpointTokens: 10, enforceTokens: 40,
+  }));
+  const hooks = setup();
+  hooks.session_start({}, { sessionManager: { getBranch: () => [] } });
+  const result = hooks.message_end({ message: read(["x".repeat(40)]) });
+  assert.match(result.message.content.at(-1).text, /Record new findings/);
+  assert.equal(hooks.tool_call({ toolName: "read" }), undefined);
+  hooks.message_end({ message: read(["x".repeat(120)]) });
+  assert.ok(hooks.tool_call({ toolName: "read" }).block);
+});
+
+test("environment overrides preserve isolation and legacy modes", () => {
+  writeFileSync(settingsPath, '{"mode":"strict","storage":"repo"}');
+  const hooks = launch(repo("override"), "case", "session");
+  assert.equal(hooks.list_investigations, undefined);
+  assert.equal(hooks.tool_call, undefined);
+  for (const mode of ["off", "remind", "enforce"]) assert.deepEqual(setup(mode), {});
+  writeFileSync(settingsPath, '{"mode":"off"}');
+  assert.deepEqual(setup(), {});
+  assert.ok(setup("investigate").execute);
+});
+
+test("invalid settings report the file or field", () => {
+  delete process.env.PI_INVESTIGATION_STORAGE;
+  for (const [raw, pattern] of [
+    ["{", /Invalid JSON.*investigation.json/],
+    ["[]", /JSON object/],
+    ['{"typo":true}', /typo/],
+    ['{"mode":"unknown"}', /Invalid mode/],
+    ['{"mode":"strict","storage":"unknown"}', /Invalid storage/],
+    ['{"mode":"strict","checkpointTokens":0}', /checkpointTokens/],
+    ['{"mode":"strict","enforceTokens":1.5}', /enforceTokens/],
+  ]) {
+    writeFileSync(settingsPath, raw);
+    assert.throws(() => setup(), pattern);
+  }
 });

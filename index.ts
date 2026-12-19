@@ -1,13 +1,13 @@
 import { estimateTokens, getAgentDir, type ExtensionAPI, type ExtensionContext, type MessageEndEvent } from "@earendil-works/pi-coding-agent";
 import { repository } from "./repository.ts";
 import { Type } from "typebox";
+import { loadSettings, modes } from "./settings.ts";
 
-export const modes = ["checkpoint", "nudge", "recap", "investigate", "strict"];
+export { modes };
 const fields = ["objective", "facts", "hypothesis", "ruledOut", "next"] as const;
 type Notes = Partial<Record<typeof fields[number], string>>;
 type Message = MessageEndEvent["message"];
 const marker = "\n[Investigation] ";
-const interval = 8000;
 
 function format(notes: Notes) {
   return fields.filter(k => notes[k]).map(k => k + ": " + notes[k]).join("\n");
@@ -33,7 +33,7 @@ function repeated(text: string, seen: Set<string>) {
   return Math.ceil(overlap / 4);
 }
 
-function tracker(level: number) {
+function tracker(level: number, interval: number, enforceTokens: number) {
   const seen = new Set<string>();
   let notes: Notes = {};
   let growth = 0, last = 0, duplicate = 0, checkpoints = 0, calls = 0;
@@ -84,7 +84,7 @@ function tracker(level: number) {
   return {
     observe, checkpoint,
     notes: () => notes,
-    stale: () => growth >= interval * 3,
+    stale: () => growth >= enforceTokens,
     summary: () => [
       modes[level] + " | " + (start ? Math.round((end - start) / 1000) + "s, " : "") + turns + " turns, " + calls + " calls, " + checkpoints + " checkpoints, " + reminders + " reminders",
       "Tokens: " + input + " input, " + cached + " cache read, ~" + duplicate + " repeated, ~" + growth + " since checkpoint",
@@ -94,14 +94,18 @@ function tracker(level: number) {
 }
 
 export default function investigation(pi: ExtensionAPI) {
-  const level = modes.indexOf(process.env.PI_WORKING_METHOD ?? "");
-  if (level < 0) return;
-  const policy = process.env.PI_INVESTIGATION_STORAGE ?? "repo";
-  if (!["repo", "session", "off"].includes(policy)) throw new Error("Invalid PI_INVESTIGATION_STORAGE");
+  installInvestigation(pi);
+}
+
+export function installInvestigation(pi: ExtensionAPI) {
+  const settings = loadSettings(getAgentDir());
+  if (!settings) return false;
+  const { storage: policy, checkpointTokens, enforceTokens } = settings;
+  const level = modes.indexOf(settings.mode);
   let store: ReturnType<typeof repository>;
-  let state = tracker(level);
+  let state = tracker(level, checkpointTokens, enforceTokens);
   function restore(_: unknown, ctx: ExtensionContext) {
-    state = tracker(level);
+    state = tracker(level, checkpointTokens, enforceTokens);
     if (policy === "off") return;
     for (const entry of ctx.sessionManager.getBranch()) {
       if (entry.type === "message") state.observe(entry.message);
@@ -179,4 +183,5 @@ export default function investigation(pi: ExtensionAPI) {
     description: "Show session notes and investigation metrics",
     handler: async (_, ctx) => ctx.ui.notify((store ? "repo" : policy === "off" ? "off" : "session") + " | " + state.summary(), "info"),
   });
+  return true;
 }

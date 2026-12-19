@@ -1,0 +1,48 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+export const modes = ["checkpoint", "nudge", "recap", "investigate", "strict"];
+const defaults = { mode: "off", storage: "repo", checkpointTokens: 8000, enforceTokens: 24000 };
+
+function readSettings(path: string) {
+  let raw: string;
+  try {
+    raw = readFileSync(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return defaults;
+    throw error;
+  }
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    throw new Error(`Invalid JSON in ${path}`);
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    throw new Error(`Expected a JSON object in ${path}`);
+  }
+  for (const key of Object.keys(data)) {
+    if (!Object.hasOwn(defaults, key)) throw new Error(`Unknown setting "${key}" in ${path}`);
+  }
+  return { ...defaults, ...data } as typeof defaults;
+}
+
+export function loadSettings(agentDir: string, env = process.env) {
+  const path = join(agentDir, "investigation.json");
+  const method = env.PI_WORKING_METHOD;
+  if (method !== undefined && !modes.includes(method)) return;
+  const settings = readSettings(path);
+  const mode = method ?? settings.mode;
+  if (mode === "off") return;
+  if (!modes.includes(mode)) throw new Error(`Invalid mode in ${path}`);
+  const storage = env.PI_INVESTIGATION_STORAGE ?? settings.storage;
+  if (!["repo", "session", "off"].includes(storage)) {
+    throw new Error(env.PI_INVESTIGATION_STORAGE === undefined ? `Invalid storage in ${path}` : "Invalid PI_INVESTIGATION_STORAGE");
+  }
+  for (const key of ["checkpointTokens", "enforceTokens"] as const) {
+    if (!Number.isSafeInteger(settings[key]) || settings[key] <= 0) {
+      throw new Error(`Expected a positive integer for ${key} in ${path}`);
+    }
+  }
+  return { ...settings, mode, storage };
+}

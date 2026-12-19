@@ -20,11 +20,40 @@ It uses the current model without additional inference requests.
 
 4. Enter `/investigation` in Pi to see the current notes, storage policy and counters.
 
-If you omit `PI_WORKING_METHOD`, the extension registers no tools or handlers.
+## Save your defaults
+
+Create `investigation.json` in the Pi agent directory. The default path is `~/.pi/agent/investigation.json`.
+
+```json
+{
+  "mode": "investigate",
+  "storage": "repo",
+  "checkpointTokens": 8000,
+  "enforceTokens": 24000
+}
+```
+
+Start Pi with `pi` to use these settings. Restart Pi after each change.
+Each environment variable overrides only its corresponding setting.
+
+| Setting | Default | Override for one run |
+| --- | --- | --- |
+| `mode` | `off` | `PI_WORKING_METHOD` |
+| `storage` | `repo` | `PI_INVESTIGATION_STORAGE` |
+| `checkpointTokens` | 8,000 | File only |
+| `enforceTokens` | 24,000 | File only |
+
+Use positive integers for both token counts.
+The extension uses `checkpointTokens` as the reminder interval.
+It uses stronger wording at twice that interval.
+Only `strict` mode uses `enforceTokens` to block other tools.
+
+Use `PI_WORKING_METHOD=off pi` to disable the extension for one run.
+With `storage` set to `off`, the extension still tracks notes in memory if you select an active mode.
 
 ## Choose a mode
 
-Set `PI_WORKING_METHOD` to one of the modes below. Each mode includes all features of the preceding modes.
+Select a mode in the file or with `PI_WORKING_METHOD`. Each mode includes all features of the preceding modes. The table shows the default thresholds.
 
 | Mode | What the extension adds |
 | --- | --- |
@@ -56,7 +85,7 @@ A call without arguments returns the current notes.
 
 ## Choose a storage policy
 
-Set `PI_INVESTIGATION_STORAGE` before you start Pi.
+Select a storage policy in the file or with `PI_INVESTIGATION_STORAGE`.
 
 | Policy | Where the extension keeps checkpoints |
 | --- | --- |
