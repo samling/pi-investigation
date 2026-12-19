@@ -74,18 +74,27 @@ The extension checks whether the notes changed. It does not check their accuracy
 
 ## How checkpoints work
 
-A checkpoint contains the agent's current notes. The agent uses the `investigation` tool to record up to 1,800 characters across five fields.
+The agent calls `investigation` to save a checkpoint. Each text field accepts up to 1,800 characters per call.
+The extension keeps the previous value of each field that the agent omits.
 
-| Field | Content |
+| Field | How the extension applies the update |
 | --- | --- |
-| `objective` | Expected and actual behavior |
-| `facts` | Evidence with source references |
-| `hypothesis` | The current explanation |
-| `ruledOut` | Causes the agent excluded and the reasons for each exclusion |
-| `next` | The next check |
+| `objective` | Replaces the expected and actual behavior |
+| `facts` | Adds evidence with source references |
+| `ruledOut` | Adds excluded causes and the reasons for each exclusion |
+| `questions` | Adds open questions |
+| `resolved` | Deletes open questions that match the supplied text |
+| `hypothesis` | Replaces the current explanation |
+| `next` | Replaces the next check |
 
-An update replaces only the fields that the agent supplies.
-A call without arguments returns the current notes.
+Use one line per fact, excluded cause or question.
+The extension trims spaces at both ends of each line and ignores exact duplicates.
+An update with only duplicate entries does not reset the token count.
+
+An empty call returns a recap of up to 1,800 characters.
+The extension keeps earlier evidence even when the recap omits it.
+Enter `/investigation history 1` to read the first page of the history.
+The agent can request the same page with `{"historyPage": 1}`.
 
 ## Choose a storage policy
 

@@ -9,7 +9,7 @@ const temp = mkdtempSync(join(tmpdir(), "pi-test-"));
 const agent = join(temp, "agent");
 mkdirSync(agent);
 process.env.PI_CODING_AGENT_DIR = agent;
-process.env.PI_INVESTIGATION_STORAGE = "session";
+test.beforeEach(() => { process.env.PI_INVESTIGATION_STORAGE = "session"; });
 process.on("exit", () => rmSync(temp, { recursive: true, force: true }));
 const { default: install } = await import("../index.ts");
 
@@ -19,7 +19,7 @@ function setup(mode, tools = {}) {
   const hooks = {};
   install({
     on(name, handler) { hooks[name] = handler; },
-    registerCommand() {},
+    registerCommand(_, command) { hooks.command = command.handler; },
     registerTool(tool) {
       tools[tool.name] = tool;
       hooks[tool.name === "investigation" ? "execute" : tool.name] = args => tool.execute("call", args);
@@ -110,14 +110,20 @@ test("fresh sessions can search current checkout findings without exposing hypot
   mkdirSync(sub);
   const first = launch(cwd, "first");
   await save(first, { objective: "cache", facts: "renderer:42", hypothesis: "private", next: "private" });
-  await save(first, { ruledOut: "allocation" });
+  const batch = await Promise.all([
+    first.execute({ facts: "renderer:43" }),
+    first.execute({ ruledOut: "allocation" }),
+  ]);
+  for (const result of batch) {
+    first.message_end({ message: { role: "toolResult", toolName: "investigation", ...result } });
+  }
   assert.deepEqual(await output(first.list_investigations({})), []);
   const second = launch(sub, "second");
   const list = await output(second.list_investigations({ query: "renderer" }));
   assert.equal(list.length, 1);
   assert.equal(list[0].facts, undefined);
   const previous = await output(second.read_investigation({ id: list[0].id }));
-  assert.equal(previous.facts, "renderer:42");
+  assert.equal(previous.facts, "renderer:42\nrenderer:43");
   assert.equal(previous.ruledOut, "allocation");
   assert.equal(previous.hypothesis, undefined);
   assert.equal(previous.next, undefined);
@@ -137,6 +143,45 @@ test("session, off and non-persistent runs stay isolated", async () => {
     assert.match((await hooks.execute({})).content[0].text, /secret/);
   }
   assert.deepEqual(await output(launch(cwd, "fresh").list_investigations({})), []);
+});
+
+test("evidence accumulates across checkpoints and survives branch replay with a bounded recap", async () => {
+  const hooks = setup("strict");
+  const branch = [];
+  for (let i = 0; i < 5; i++) {
+    const entry = await save(hooks, {
+      objective: "find cause", facts: "same fact\n" + i + ".c:11 " + "a".repeat(800),
+      ruledOut: "race\ncase " + i,
+    });
+    assert.ok(entry.message.details.checkpoint.facts.length < 1800);
+    branch.push(entry);
+  }
+  const restored = setup("strict");
+  restored.session_start({}, { sessionManager: { getBranch: () => branch } });
+  assert.ok((await restored.execute({})).content[0].text.length <= 1800);
+  for (let i = 0; i < 3; i++) restored.message_end({ message: read() });
+  const text = (await restored.execute({ historyPage: 1 })).content[0].text;
+  assert.match(text, /0\.c:11/);
+  assert.match((await restored.execute({ historyPage: 3 })).content[0].text, /case 4/);
+  await save(restored, { facts: "  same fact ", ruledOut: "race" });
+  assert.ok(restored.tool_call({ toolName: "read" }).block);
+  await assert.rejects(restored.execute({ historyPage: 1, next: "mixed" }));
+});
+
+
+test("legacy snapshots recover earlier evidence and session-only reviews remain private", async () => {
+  const hooks = setup("investigate");
+  const branch = ["old", "new"].map(facts => ({ type: "message", message: {
+    role: "toolResult", toolName: "investigation", details: { checkpoint: { objective: "why", facts } },
+  } }));
+  hooks.session_start({}, { sessionManager: { getBranch: () => branch } });
+  assert.match((await hooks.execute({})).content[0].text, /old\nnew/);
+  const cwd = repo("private-history");
+  const session = launch(cwd, "one", "session");
+  await save(session, { objective: "test", facts: "secret" });
+  await save(session, { facts: "more" });
+  const fresh = launch(cwd, "two");
+  assert.deepEqual(await output(fresh.list_investigations({})), []);
 });
 
 const settingsPath = join(agent, "investigation.json");
