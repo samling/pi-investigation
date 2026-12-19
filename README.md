@@ -1,0 +1,124 @@
+# Pi investigation
+
+This Pi extension keeps evidence and open questions available during long debugging sessions.
+It uses the current model without additional inference requests.
+
+## Install and start
+
+1. Open the directory that contains your clone of this package.
+2. Register the package with Pi once.
+
+   ```sh
+   pi install "$PWD"
+   ```
+
+3. Start Pi in the project directory.
+
+   ```sh
+   PI_WORKING_METHOD=investigate pi
+   ```
+
+4. Enter `/investigation` in Pi to see the current notes, storage policy and counters.
+
+If you omit `PI_WORKING_METHOD`, the extension registers no tools or handlers.
+
+## Choose a mode
+
+Set `PI_WORKING_METHOD` to one of the modes below. Each mode includes all features of the preceding modes.
+
+| Mode | What the extension adds |
+| --- | --- |
+| `checkpoint` | The extension provides the `investigation` tool and tracks usage. |
+| `nudge` | It adds a reminder after approximately 8,000 new tokens and a stronger reminder at 16,000. |
+| `recap` | It includes the current notes in each scheduled reminder. |
+| `investigate` | It flags repeated output from `read` and `bash`. |
+| `strict` | It blocks other tools after approximately 24,000 tokens without a change to the notes. |
+
+The extension adds reminders to new tool results. It never edits project files or Git exclusions.
+
+Use `strict` only if the agent can call `investigation`.
+The extension checks whether the notes changed. It does not check their accuracy or block the final response.
+
+## How checkpoints work
+
+A checkpoint contains the agent's current notes. The agent uses the `investigation` tool to record up to 1,800 characters across five fields.
+
+| Field | Content |
+| --- | --- |
+| `objective` | Expected and actual behavior |
+| `facts` | Evidence with source references |
+| `hypothesis` | The current explanation |
+| `ruledOut` | Causes the agent excluded and the reasons for each exclusion |
+| `next` | The next check |
+
+An update replaces only the fields that the agent supplies.
+A call without arguments returns the current notes.
+
+## Choose a storage policy
+
+Set `PI_INVESTIGATION_STORAGE` before you start Pi.
+
+| Policy | Where the extension keeps checkpoints |
+| --- | --- |
+| `repo` (default) | The extension keeps session checkpoints and shares selected findings with other sessions in the same Git checkout. |
+| `session` | The extension keeps checkpoints only in the active branch of the Pi session. |
+| `off` | The extension keeps notes in memory. It clears them when you change session branches or reload the extension. |
+
+Do not record secrets. Pi can include tool arguments and reminders in its transcript under all three policies.
+Use `--no-session` to prevent Pi from saving the session.
+
+### Shared records
+
+In `repo` mode, the extension uses read-only Git queries.
+The extension disables shared records if any of these conditions apply.
+
+- Pi does not save the session.
+- The current directory is outside a Git checkout.
+- The Pi agent directory is inside a Git checkout.
+
+Each session has one shared JSON file. Each change to the checkpoint replaces that file.
+The default directory is `~/.pi/agent/investigations/<checkout>-<path-hash>/`.
+If you configure a different Pi agent directory, the extension uses the same relative path under that directory.
+
+All subdirectories of a checkout share the same records. Separate worktrees and clones have separate directories.
+Deleting a Pi transcript leaves the shared record intact.
+To clear the shared records for one checkout, delete its directory under `investigations/`.
+
+The extension shares only the objective, facts and excluded causes from the notes.
+Each record also includes an ID, a timestamp, the Git branch and the commit at `HEAD` when the extension saved the record.
+The extension does not track uncommitted changes.
+
+The agent can search earlier records with `list_investigations`.
+It can request one record by ID with `read_investigation`.
+Earlier findings enter the prompt only when the agent requests them.
+Check earlier findings against the current code. They can be out of date.
+
+## Run an isolated benchmark
+
+Start a fresh session for each run. The following command prevents the extension from reading or writing shared records.
+
+```sh
+PI_INVESTIGATION_STORAGE=session PI_WORKING_METHOD=investigate pi
+```
+
+Use the benchmark timestamps to measure elapsed time.
+Check the solution against the benchmark rubric separately.
+
+### Interpret the counters
+
+- Pi supplies the input and cache read counts.
+- The extension estimates token growth from assistant messages and tool output. It excludes checkpoint results and reminders.
+- The extension estimates repeated tokens from exact matches of eight consecutive lines. It retains up to 4,096 blocks for comparison.
+
+The extension flags repeated output only when the matches cover at least half the output and approximately 256 tokens or more.
+
+## Run the local checks
+
+Use Node.js 24 or later. Make sure Git is available.
+Run these commands in the package directory.
+
+1. Install the dependencies with `npm install`.
+2. Check the TypeScript types with `npm run typecheck`.
+3. Run the tests with `npm test`.
+
+The tests use temporary Git repositories. They do not contact a model provider.

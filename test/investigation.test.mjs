@@ -1,0 +1,128 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const temp = mkdtempSync(join(tmpdir(), "pi-test-"));
+const agent = join(temp, "agent");
+mkdirSync(agent);
+process.env.PI_CODING_AGENT_DIR = agent;
+process.env.PI_INVESTIGATION_STORAGE = "session";
+process.on("exit", () => rmSync(temp, { recursive: true, force: true }));
+const { default: install } = await import("../index.ts");
+
+function setup(mode) {
+  process.env.PI_WORKING_METHOD = mode;
+  const hooks = {};
+  install({
+    on(name, handler) { hooks[name] = handler; },
+    registerCommand() {},
+    registerTool(tool) { hooks[tool.name === "investigation" ? "execute" : tool.name] = args => tool.execute("call", args); },
+  });
+  return hooks;
+}
+
+const fixture = Array.from({ length: 1100 }, (_, i) => "example line of source code number " + i);
+const read = (lines = fixture) => ({
+  role: "toolResult", toolName: "bash", content: [{ type: "text", text: lines.join("\n") }],
+});
+async function save(hooks, data) {
+  const message = { role: "toolResult", toolName: "investigation", ...await hooks.execute(data) };
+  hooks.message_end({ message });
+  return { type: "message", message };
+}
+
+test("legacy modes register nothing", () => {
+  for (const mode of ["", "remind", "enforce"]) assert.deepEqual(setup(mode), {});
+});
+
+test("branch restore excludes abandoned checkpoints and partial updates preserve facts", async () => {
+  const hooks = setup("investigate");
+  const entry = await save(hooks, { objective: "first", facts: "a.c:21" });
+  await save(hooks, { objective: "second" });
+  hooks.session_tree({}, { sessionManager: { getBranch: () => [entry] } });
+  const result = await hooks.execute({ next: "verify" });
+  assert.deepEqual(result.details.checkpoint, { objective: "first", facts: "a.c:21", next: "verify" });
+  await assert.rejects(hooks.execute({ facts: "x".repeat(1801) }));
+});
+
+test("stages add nudges, recaps, then overlap detection for shifted ranges", async () => {
+  for (const mode of ["checkpoint", "nudge", "recap", "investigate"]) {
+    const hooks = setup(mode);
+    await save(hooks, { objective: "diagnose" });
+    const result = hooks.message_end({ message: read() });
+    assert.equal(!!result, mode !== "checkpoint");
+    assert.equal(!!result?.message.content.at(-1).text.includes("diagnose"), ["recap","investigate"].includes(mode));
+    const repeat = hooks.message_end({ message: read(fixture.slice(3, 240)) });
+    assert.equal(!!repeat, mode === "investigate");
+  }
+});
+
+test("only changed notes release strict gate, including on resume", async () => {
+  const hooks = setup("strict");
+  const entry = await save(hooks, { objective: "test" });
+  const branch = [entry, ...Array.from({length: 3}, () => ({ type: "message", message: read() }))];
+  hooks.session_start({}, { sessionManager: { getBranch: () => branch } });
+  await save(hooks, {});
+  await save(hooks, { objective: "test" });
+  assert.ok(hooks.tool_call({ toolName: "read" }).block);
+  assert.equal(hooks.tool_call({ toolName: "investigation" }), undefined);
+  await save(hooks, { facts: "test.c:12" });
+  assert.equal(hooks.tool_call({ toolName: "read" }), undefined);
+});
+
+function repo(name) {
+  const path = join(temp, name);
+  execFileSync("git", ["init", "-q", path]);
+  return path;
+}
+
+function launch(cwd, id, policy, persisted = true) {
+  if (policy) process.env.PI_INVESTIGATION_STORAGE = policy;
+  else delete process.env.PI_INVESTIGATION_STORAGE;
+  const hooks = setup("investigate");
+  hooks.session_start({}, { cwd, sessionManager: {
+    getBranch: () => [], getSessionId: () => id,
+    getSessionFile: () => persisted ? "session.jsonl" : undefined,
+  }});
+  return hooks;
+}
+
+const output = async result => JSON.parse((await result).content[0].text.split("\n")[1]);
+
+test("fresh sessions can search current checkout findings without exposing hypotheses", async () => {
+  const cwd = repo("example");
+  const sub = join(cwd, "sub");
+  mkdirSync(sub);
+  const first = launch(cwd, "first");
+  await save(first, { objective: "cache", facts: "renderer:42", hypothesis: "private", next: "private" });
+  await save(first, { ruledOut: "allocation" });
+  assert.deepEqual(await output(first.list_investigations({})), []);
+  const second = launch(sub, "second");
+  const list = await output(second.list_investigations({ query: "renderer" }));
+  assert.equal(list.length, 1);
+  assert.equal(list[0].facts, undefined);
+  const previous = await output(second.read_investigation({ id: list[0].id }));
+  assert.equal(previous.facts, "renderer:42");
+  assert.equal(previous.ruledOut, "allocation");
+  assert.equal(previous.hypothesis, undefined);
+  assert.equal(previous.next, undefined);
+  assert.ok(previous.updated && previous.branch && previous.commit);
+  await assert.rejects(second.read_investigation({ id: "../../etc" }));
+  assert.deepEqual(await output(launch(repo("other"), "third").list_investigations({})), []);
+  assert.deepEqual(readdirSync(cwd).sort(), [".git", "sub"]);
+});
+
+test("session, off and non-persistent runs stay isolated", async () => {
+  const cwd = repo("benchmark");
+  for (const policy of ["session", "off", "repo"]) {
+    const hooks = launch(cwd, policy, policy, policy !== "repo");
+    assert.equal(hooks.list_investigations, undefined);
+    const entry = await save(hooks, { objective: "secret" });
+    assert.equal(!!entry.message.details.checkpoint, policy !== "off");
+    assert.match((await hooks.execute({})).content[0].text, /secret/);
+  }
+  assert.deepEqual(await output(launch(cwd, "fresh").list_investigations({})), []);
+});
