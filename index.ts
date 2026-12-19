@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { showDashboard, type Activity } from "./dashboard.ts";
 import { evidence, format, recap, type Notes, type Update } from "./evidence.ts";
-import { estimateTokens, getAgentDir, type ExtensionAPI, type ExtensionContext, type MessageEndEvent } from "@earendil-works/pi-coding-agent";
+import { estimateTokens, getAgentDir, type ExtensionAPI, type ExtensionContext, type MessageEndEvent, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { repository } from "./repository.ts";
 import { Type } from "typebox";
 import { loadSettings, modes, requiresCheckpoint } from "./settings.ts";
@@ -200,6 +200,23 @@ function tracker(level: number, interval: number, enforceTokens: number) {
 
 export type Tracker = ReturnType<typeof tracker>;
 
+function replayBranch(state: Tracker, entries: SessionEntry[]) {
+  for (const entry of entries) {
+    if (entry.type === "message") state.observe(entry.message, true);
+    if (entry.type === "custom_message" && entry.customType === reminderType && typeof entry.content === "string") {
+      state.recordReminder(entry.content);
+    }
+  }
+}
+
+export function sessionMetrics(entries: SessionEntry[]) {
+  // Transcripts record delivered reminders and blocks, but do not reliably record the settings.
+  const state = tracker(0, Infinity, Infinity);
+  replayBranch(state, entries);
+  const { mode, checkpointTokens, enforceTokens, ...metrics } = state.metrics();
+  return metrics;
+}
+
 export default function investigation(pi: ExtensionAPI) {
   installInvestigation(pi);
 }
@@ -216,12 +233,7 @@ export function installInvestigation(pi: ExtensionAPI) {
   function restore(_: unknown, ctx: ExtensionContext) {
     state = tracker(level, checkpointTokens, enforceTokens);
     if (policy === "off") return;
-    for (const entry of ctx.sessionManager.getBranch()) {
-      if (entry.type === "message") state.observe(entry.message, true);
-      if (entry.type === "custom_message" && entry.customType === reminderType && typeof entry.content === "string") {
-        state.recordReminder(entry.content);
-      }
-    }
+    replayBranch(state, ctx.sessionManager.getBranch());
   }
   pi.on("session_start", (event, ctx) => {
     restore(event, ctx);

@@ -488,6 +488,32 @@ test("reminders repeat pending reviews across resume until the agent gives a rea
   assert.deepEqual((await report(resumed)).pendingReviews, []);
 });
 
+test("offline reports follow the saved branch without emitting notes or changing files", () => {
+  const path = join(temp, "session.jsonl");
+  const time = new Date().toISOString();
+  const entry = (id, parentId, update) => ({
+    type: "message", id, parentId, timestamp: time,
+    message: { role: "toolResult", toolName: "investigation", content: [], details: { update } },
+  });
+  const rows = [
+    { type: "session", version: 3, id: "example", timestamp: time, cwd: temp },
+    entry("a", null, { objective: "private task" }),
+    entry("b", "a", { hypothesis: "abandoned" }),
+    entry("c", "a", { facts: "private evidence" }),
+  ];
+  const transcript = rows.map(row => JSON.stringify(row)).join("\n");
+  writeFileSync(path, transcript);
+  const output = execFileSync(process.execPath, ["scripts/report.mjs", path], { encoding: "utf8" });
+  assert.doesNotMatch(output, /private|abandoned/);
+  const stats = JSON.parse(output);
+  assert.equal(stats.sessionId, "example");
+  assert.equal(stats.firstHypothesisCall, null);
+  assert.equal(stats.checkpoints, 2);
+  assert.equal(stats.facts, 1);
+  assert.equal(stats.mode, undefined);
+  assert.equal(readFileSync(path, "utf8"), transcript);
+});
+
 test("metrics count real blocks and reminders once, omit notes and survive replay", async () => {
   const hooks = setup("strict");
   const entries = [];

@@ -297,6 +297,19 @@ The export command writes this file even when you set `storage` to `off`.
 | `contextTokens` | Total tokens that Pi reported for the latest model response, including output |
 | `cacheHitPercent` | Cache reads as a percentage of input tokens, including cache reads and writes |
 
+### Compare saved sessions
+
+Run this command in the extension checkout after you install the dependencies.
+
+```sh
+node scripts/report.mjs first.jsonl second.jsonl
+```
+
+The command reads the last saved branch in each Pi session. It prints one JSON record per file.
+It does not start a model or change the transcripts. The records exclude note text and tool output.
+Record the mode, storage policy and thresholds separately. Pi does not always save these settings in the transcript.
+If storage was off, Pi cannot restore the checkpoint contents.
+
 ### Interpret the counters
 
 - Pi supplies the input and cache read counts.
