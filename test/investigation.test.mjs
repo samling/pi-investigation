@@ -343,6 +343,29 @@ test("refinements preserve revisions and review IDs across resume and branching"
   assert.doesNotMatch(active, /two writers|cache/);
 });
 
+test("first hypothesis tracks tool calls on the active branch after resolution", async () => {
+  const hooks = setup("gated");
+  const initial = await save(hooks, { objective: "why", facts: "one" });
+  const empty = await report(hooks);
+  assert.equal(empty.firstHypothesisCall, null);
+  assert.equal(empty.activeHypothesis, false);
+  const message = read(["source"]);
+  hooks.message_end({ message });
+  const first = await save(hooks, { hypothesis: "race" });
+  const refined = await save(hooks, { hypothesisAction: "refine", hypothesis: "two writers" });
+  const active = await report(hooks);
+  assert.equal(active.firstHypothesisCall, 3);
+  assert.equal(active.activeHypothesis, true);
+  const closed = await save(hooks, { hypothesisAction: "resolve", outcome: "contradicted", reason: "one writer" });
+  const branch = [initial, { type: "message", message }, first, refined, closed];
+  hooks.session_start({}, { sessionManager: { getBranch: () => branch } });
+  const resumed = await report(hooks);
+  assert.equal(resumed.firstHypothesisCall, 3);
+  assert.equal(resumed.activeHypothesis, false);
+  hooks.session_tree({}, { sessionManager: { getBranch: () => [initial] } });
+  assert.equal((await report(hooks)).firstHypothesisCall, null);
+});
+
 test("strict refinements need no review and resolutions need no replacement", async () => {
   const hooks = setup("strict");
   const first = await save(hooks, { objective: "why", hypothesis: "race", next: "check writes" });
@@ -474,7 +497,7 @@ test("metrics count real blocks and reminders once, omit notes and survive repla
   }
   entries.push(await save(hooks, { objective: "secret-note" }));
   emit({ role: "assistant", content: [], model: "test-model", usage: {
-    input: 10, cacheWrite: 10, cacheRead: 80, totalTokens: 110,
+    input: 10, output: 10, cacheWrite: 10, cacheRead: 80, totalTokens: 110,
   } });
   for (let i = 0; i < 3; i++) emit(read());
   const block = hooks.tool_call({ toolName: "read" });
@@ -490,6 +513,7 @@ test("metrics count real blocks and reminders once, omit notes and survive repla
   assert.ok(stats.estimatedReminderTokens > 0);
   assert.equal(stats.cacheHitPercent, 80);
   assert.equal(stats.contextTokens, 110);
+  assert.equal(stats.output, 10);
   assert.doesNotMatch(JSON.stringify(stats), /secret-note/);
   hooks.session_tree({}, { sessionManager: { getBranch: () => entries } });
   assert.deepEqual(await report(hooks), stats);
@@ -574,6 +598,7 @@ test("dashboard follows live calls and lets the user inspect earlier checkpoints
   assert.ok(panel.render(80).every(line => visibleWidth(line) === 80));
   await save(hooks, { hypothesis: "previous", next: "Inspect the trace" });
   assert.match(screen(), /Hypothesis +previous/);
+  assert.match(screen(), /First hypothesis at call #2/);
   assert.doesNotMatch(screen(), /No hypothesis recorded/);
   for (let i = 0; i < 3; i++) hooks.message_end({ message: read() });
   assert.match(screen(), /100% +~[0-9,]+ \/ 24,000 tokens/);

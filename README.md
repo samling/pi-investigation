@@ -286,11 +286,14 @@ The export command writes this file even when you set `storage` to `off`.
 | `voluntary` | Checkpoints without a block since the previous checkpoint |
 | `enforced` | Checkpoints after one or more blocks since the previous checkpoint |
 | `blockedCalls` | Individual calls that the extension blocked |
+| `firstHypothesisCall` | First tool call that saved a hypothesis, starting at 1. The value is `null` if no call saved one. |
+| `activeHypothesis` | The current notes contain a hypothesis |
 | `hypothesisRefinements` | Revisions of the same explanation |
 | `hypothesisChanges` | Archived hypotheses, including replacements and resolutions |
 | `pendingReviews` | IDs of previous hypotheses that still need a review |
 | `unresolvedHypotheses` | Hypotheses that need a review or have an explicit unresolved outcome |
 | `estimatedReminderTokens` | Estimated tokens in reminders |
+| `output` | Total output tokens in recorded model responses |
 | `contextTokens` | Total tokens that Pi reported for the latest model response, including output |
 | `cacheHitPercent` | Cache reads as a percentage of input tokens, including cache reads and writes |
 

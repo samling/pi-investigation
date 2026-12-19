@@ -81,15 +81,17 @@ export async function showDashboard(ctx: ExtensionContext, current: () => Tracke
         heading("Session", `First prompt to last message: ${Math.floor(m.elapsedSeconds / 60)}m ${m.elapsedSeconds % 60}s`);
         metrics(["Turns", count(m.turns)], ["Tool calls", count(m.calls)], ["Cache hits", m.cacheHitPercent === null ? "n/a" : m.cacheHitPercent + "%"]);
         metrics(["Input", count(m.input)], ["Cache reads", count(m.cacheRead)], ["Cache writes", count(m.cacheWrite)]);
-        lines.push(muted("Last response  ") + count(m.contextTokens) + " tokens");
+        lines.push(muted("Last response  ") + count(m.contextTokens) + " tokens" + muted("   Output  ") + count(m.output));
         const tools = [...state.tools].sort((a, b) => b[1] - a[1]);
         lines.push(tools.map(([name, n]) => muted(clean(name)) + " " + count(n)).join("   ") || muted("No tools used"));
         if (tui.terminal.rows >= 25) lines.push("");
-        heading("Evidence", quantity(m.openQuestions, "open question"));
+        const first = m.firstHypothesisCall === null ? "" : `First hypothesis at call #${m.firstHypothesisCall}   /   `;
+        heading("Evidence", first + quantity(m.openQuestions, "open question"));
         metrics(["Fact lines", count(m.facts)], ["Exclusions", count(m.excludedCauses)], ["Refinements", count(m.hypothesisRefinements)], ["Archived", count(m.hypothesisChanges)]);
         const { hypothesis: active, insufficientEvidence } = state.log.notes();
         lines.push(active ? muted("Hypothesis  ") + truncateToWidth(clean(active), Math.max(1, width - 12)) :
           insufficientEvidence ? warn("Missing evidence  ") + truncateToWidth(clean(insufficientEvidence), Math.max(1, width - 18)) :
+          m.firstHypothesisCall !== null ? muted("No active hypothesis") :
           (m.facts ? warn : muted)("No hypothesis recorded"));
         const pending = m.pendingReviews;
         const review = pending.length ? warn("Needs review: " + pending.map(id => "#" + id).join(", ")) : muted("No pending reviews");

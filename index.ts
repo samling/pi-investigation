@@ -43,7 +43,8 @@ function tracker(level: number, interval: number, enforceTokens: number) {
   let callsAtSave = 0;
   let growth = 0, last = 0, duplicate = 0, checkpoints = 0, calls = 0;
   let start = 0, end = 0;
-  let input = 0, cached = 0, turns = 0, reminders = 0;
+  let firstHypothesisCall: number | null = null;
+  let input = 0, output = 0, cached = 0, turns = 0, reminders = 0;
   let blockedCalls = 0, enforced = 0, sinceBlock = false;
   let repeatedReads = 0, reminderTokens = 0, cacheWrite = 0, contextTokens = 0;
   let model = "", saveLabel = "";
@@ -71,6 +72,7 @@ function tracker(level: number, interval: number, enforceTokens: number) {
       cacheWrite += m.usage.cacheWrite;
       contextTokens = m.usage.totalTokens;
       input += m.usage.input;
+      output += m.usage.output ?? 0;
       cached += m.usage.cacheRead;
       growth += estimateTokens(m);
       return;
@@ -87,6 +89,7 @@ function tracker(level: number, interval: number, enforceTokens: number) {
       if (!m.isError && saveLabel) {
         event.label = saveLabel;
         event.notes = recap(log.notes());
+        if (event.notes.hypothesis) firstHypothesisCall ??= calls;
         saveLabel = "";
       } else if (!m.isError) event.label = "Recall or unchanged";
       return;
@@ -169,7 +172,8 @@ function tracker(level: number, interval: number, enforceTokens: number) {
       turns, calls, blockedCalls, checkpoints, voluntary: checkpoints - enforced, enforced,
       reminders, estimatedReminderTokens: reminderTokens, repeatedReads,
       estimatedRepeatedTokens: duplicate, estimatedTokensSinceCheckpoint: growth,
-      contextTokens, input, cacheRead: cached, cacheWrite,
+      contextTokens, input, output, cacheRead: cached, cacheWrite,
+      firstHypothesisCall, activeHypothesis: Boolean(log.notes().hypothesis),
       cacheHitPercent: total ? Math.round(1000 * cached / total) / 10 : null,
       ...log.metrics(),
     };
@@ -180,9 +184,10 @@ function tracker(level: number, interval: number, enforceTokens: number) {
       `${stats.mode} | ${stats.elapsedSeconds}s, ${turns} turns, ${calls} calls, ${blockedCalls} blocked`,
       `Checkpoints: ${checkpoints} (${stats.voluntary} voluntary, ${enforced} after a block)`,
       `Evidence: ${stats.facts} facts, ${stats.excludedCauses} exclusions, ${stats.openQuestions} open questions`,
-      `Hypotheses: ${stats.hypothesisChanges} archived, ${stats.hypothesisRefinements} refinements, ${stats.unresolvedHypotheses} unresolved`,
+      firstHypothesisCall === null ? "No hypothesis recorded" :
+        `Hypotheses: first at call #${firstHypothesisCall}, ${stats.hypothesisChanges} archived, ${stats.hypothesisRefinements} refinements, ${stats.unresolvedHypotheses} unresolved`,
       stats.pendingReviews.length ? "Needs review: " + stats.pendingReviews.join(", ") : "",
-      `Tokens: ${contextTokens} last turn, ${input} input, ${cached} cache read (${stats.cacheHitPercent === null ? "n/a" : stats.cacheHitPercent + "%"}), ~${growth} since checkpoint`,
+      `Tokens: ${contextTokens} last turn, ${input} input, ${output} output, ${cached} cache read (${stats.cacheHitPercent === null ? "n/a" : stats.cacheHitPercent + "%"}), ~${growth} since checkpoint`,
       `${reminders} reminders (~${reminderTokens} tokens), ${repeatedReads} repeated reads (~${duplicate} repeated tokens)`,
       format(recap(log.notes())),
     ].filter(Boolean).join("\n");
