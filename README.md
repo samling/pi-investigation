@@ -18,7 +18,41 @@ It uses the current model without additional inference requests.
    PI_WORKING_METHOD=investigate pi
    ```
 
-4. Enter `/investigation` in Pi to see the current notes, storage policy and counters.
+4. Enter `/investigation` to open the dashboard.
+
+## Monitor a live investigation
+
+You can open the dashboard while the agent works. The dashboard updates when Pi receives a message or a tool result.
+The header shows total time since Pi created the session in hours, minutes and seconds.
+The clock includes idle time and time between closing and resuming the session.
+The Overview also shows the interval between the first prompt and the latest message.
+
+The dashboard uses the current session branch. It does not send requests to the model.
+
+| View | What it shows |
+| --- | --- |
+| Overview | Mode, storage policy, tool counts, checkpoint activity and token usage |
+| Timeline | Each tool call in reverse order, with local times, reminders, blocks and saves |
+| Notes | The recap for the latest checkpoint or an earlier checkpoint that you select |
+
+In `nudge`, `recap` and `investigate` modes, the progress bar shows progress toward the next scheduled reminder.
+It resets after each scheduled reminder or a change to the notes.
+
+In `gated` and `strict` modes, the progress bar shows estimated token growth since the last checkpoint.
+The bar fills when the agent must update the notes before it can use other tools.
+
+| Key | Action |
+| --- | --- |
+| Tab or Right | Open the next view. |
+| Left | Open the previous view. |
+| Up or Down | Scroll one line. |
+| Page Up or Page Down | Scroll one page. |
+| Home or End | Move to the first or last line. |
+| `[` or `]` | Select the previous or next checkpoint in Notes. |
+| Esc or `q` | Close the dashboard. |
+
+Use `/investigation summary` for a text summary.
+Outside the terminal interface, `/investigation` returns the same text summary.
 
 ## Save your defaults
 
@@ -46,7 +80,7 @@ Each environment variable overrides only its corresponding setting.
 Use positive integers for both token counts.
 The extension uses `checkpointTokens` as the reminder interval.
 It uses stronger wording at twice that interval.
-Only `strict` mode uses `enforceTokens` to block other tools.
+The `gated` and `strict` modes use `enforceTokens` to block other tools.
 
 Use `PI_WORKING_METHOD=off pi` to disable the extension for one run.
 With `storage` set to `off`, the extension still tracks notes in memory if you select an active mode.
@@ -61,12 +95,19 @@ Select a mode in the file or with `PI_WORKING_METHOD`. Each mode includes all fe
 | `nudge` | It adds a reminder after approximately 8,000 new tokens and a stronger reminder at 16,000. |
 | `recap` | It includes the current notes in each scheduled reminder. |
 | `investigate` | It flags repeated output from `read` and `bash`. |
-| `strict` | It blocks other tools after approximately 24,000 tokens without a change to the notes. |
+| `gated` | It blocks other tools after approximately 24,000 tokens without a change to the notes. Hypotheses and reviews are optional. |
+| `strict` | It also checks for a hypothesis or an evidence gap, a next check and a review of each hypothesis the agent replaces or clears. |
 
-The extension adds reminders to new tool results. It never edits project files or Git exclusions.
+In `nudge`, `recap`, `investigate`, `gated` and `strict` modes, Pi asks the agent to update its notes at least every 10 tool calls.
+Each call in a parallel batch counts separately. The call count does not trigger reminders or blocks.
 
-Use `strict` only if the agent can call `investigation`.
-In strict mode, Pi runs calls in order when a batch includes `investigation`.
+Pi sends at most one reminder after all tool results in a turn.
+A scheduled reminder asks the agent to call `investigation` next and identifies the fields to update.
+A checkpoint that changes the notes cancels earlier reminders in that turn.
+The extension never edits project files or Git exclusions.
+
+Use `gated` or `strict` only if the agent can call `investigation`.
+In both modes, Pi runs calls in order when a batch includes `investigation`.
 Place the checkpoint first so later calls can use the updated notes.
 A failed update or a call that leaves the notes unchanged does not release the block.
 
@@ -84,7 +125,9 @@ The extension keeps the previous value of each field that the agent omits.
 | `ruledOut` | Adds excluded causes and the reasons for each exclusion |
 | `questions` | Adds open questions |
 | `resolved` | Deletes open questions that match the supplied text |
-| `hypothesis` | Replaces the current explanation and records the previous explanation |
+| `hypothesis` | Sets the initial explanation or supplies revised text |
+| `hypothesisAction` | Specifies how to change the active explanation |
+| `insufficientEvidence` | Explains why the agent cannot propose a hypothesis yet |
 | `next` | Replaces the next check |
 
 Use one line per fact, excluded cause or question.
@@ -96,22 +139,76 @@ The extension keeps earlier evidence even when the recap omits it.
 Enter `/investigation history 1` to read the first page of the history.
 The agent can request the same page with `{"historyPage": 1}`.
 
-### Review a previous hypothesis
+### Update a hypothesis
 
-When the agent replaces a hypothesis, it can record the outcome and the reason in the same call.
-The outcome applies to the previous hypothesis.
+Set the first `hypothesis` without an action. Omit the field if the explanation has not changed.
+
+Use `refine` when new evidence makes the same explanation more specific.
+The extension keeps the previous text in the history without opening a review.
 
 ```json
 {
+  "hypothesisAction": "refine",
+  "hypothesis": "Two workers write to the same cache entry before either worker releases it."
+}
+```
+
+Use `replace` for a different explanation. The previous hypothesis and all its revisions share one review ID.
+For compatibility, changed hypothesis text without an action still counts as a replacement.
+
+Use `resolve` to close the active hypothesis without proposing another explanation.
+Supply `supported` or `contradicted` and the evidence for that outcome.
+The extension clears the old check unless you specify a new one in `next`.
+
+```json
+{
+  "hypothesisAction": "resolve",
+  "outcome": "contradicted",
+  "reason": "The trace shows only one worker can write to this entry."
+}
+```
+
+### Establish a hypothesis in strict mode
+
+The agent can save the objective first. An objective alone does not count as progress.
+The first checkpoint with progress can contain observations alone.
+
+Starting with the second progress update, the notes must include a hypothesis and a specific check in `next`.
+The agent can keep an existing hypothesis and check across updates. A resolution needs neither field.
+If the agent cannot propose a hypothesis, each progress update must explain why in `insufficientEvidence`.
+
+```json
+{
+  "insufficientEvidence": "The trace lacks timestamps for the two writes.",
+  "next": "Check the event log for the order of the writes."
+}
+```
+
+A new hypothesis clears the explanation of missing evidence.
+Replacing an existing hypothesis with `insufficientEvidence` also requires a review.
+The extension rejects incomplete updates without changing the notes or resetting the token count.
+It checks for nonempty fields. It cannot assess the quality of the explanation or the check.
+
+### Review a previous hypothesis
+
+In strict mode, the agent must review the current hypothesis when it replaces or clears that hypothesis.
+The same call must include an outcome and a reason for the previous hypothesis.
+If either field is missing, the extension rejects the entire update.
+The first hypothesis needs no review.
+
+```json
+{
+  "hypothesisAction": "replace",
   "hypothesis": "The cache contains stale pixels.",
   "outcome": "contradicted",
   "reason": "The trace shows that a single thread performs both writes."
 }
 ```
 
-If the agent omits the outcome, the extension marks the previous hypothesis as unresolved.
-It asks the agent for a review without blocking other calls.
-The agent can submit a review later with the ID from the history.
+Other modes let the agent defer the review.
+Each subsequent reminder lists up to three pending IDs and shows the oldest hypothesis in brief.
+The agent can review an earlier hypothesis in a separate call with its ID from the history.
+An `unresolved` outcome with a reason completes the review. The hypothesis remains unresolved.
 
 ```json
 {
@@ -122,7 +219,6 @@ The agent can submit a review later with the ID from the history.
 ```
 
 The extension accepts `supported`, `contradicted` and `unresolved`.
-It counts changes in hypothesis text, including changes in wording.
 The extension keeps questions and reviews in the current session.
 
 ## Choose a storage policy
@@ -185,12 +281,14 @@ The export command writes this file even when you set `storage` to `off`.
 
 | Counter | Meaning |
 | --- | --- |
-| `voluntary` | Checkpoints without a strict block since the previous checkpoint |
-| `enforced` | Checkpoints after one or more strict blocks since the previous checkpoint |
+| `voluntary` | Checkpoints without a block since the previous checkpoint |
+| `enforced` | Checkpoints after one or more blocks since the previous checkpoint |
 | `blockedCalls` | Individual calls that the extension blocked |
+| `hypothesisRefinements` | Revisions of the same explanation |
+| `hypothesisChanges` | Archived hypotheses, including replacements and resolutions |
 | `pendingReviews` | IDs of previous hypotheses that still need a review |
 | `unresolvedHypotheses` | Hypotheses that need a review or have an explicit unresolved outcome |
-| `estimatedReminderTokens` | Estimated tokens in reminders that the extension added to tool results |
+| `estimatedReminderTokens` | Estimated tokens in reminders |
 | `contextTokens` | Total tokens that Pi reported for the latest model response, including output |
 | `cacheHitPercent` | Cache reads as a percentage of input tokens, including cache reads and writes |
 

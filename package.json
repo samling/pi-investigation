@@ -5,13 +5,14 @@
   "type": "module",
   "keywords": ["pi-package"],
   "pi": { "extensions": ["./index.ts"] },
-  "files": ["index.ts", "evidence.ts", "repository.ts", "settings.ts"],
+  "files": ["index.ts", "dashboard.ts", "evidence.ts", "repository.ts", "settings.ts"],
   "scripts": {
     "test": "node test/investigation.test.mjs",
     "typecheck": "tsc --noEmit --strict --skipLibCheck --allowImportingTsExtensions --module nodenext --target es2023 --types node index.ts"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "^1.10.0",
+    "@earendil-works/pi-tui": "^1.10.0",
     "typebox": "^1.3.27"
   },
   "devDependencies": { "@types/node": "^24", "typescript": "^5.9.0" }

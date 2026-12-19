@@ -32,6 +32,11 @@ const fixture = Array.from({ length: 1100 }, (_, i) => "example line of source c
 const read = (lines = fixture) => ({
   role: "toolResult", toolName: "bash", content: [{ type: "text", text: lines.join("\n") }],
 });
+function toolTurn(hooks, message = read()) {
+  hooks.message_end({ message });
+  return hooks.turn_end?.()?.entries[0].content;
+}
+
 async function save(hooks, data) {
   const message = { role: "toolResult", toolName: "investigation", ...await hooks.execute(data) };
   hooks.message_end({ message });
@@ -56,20 +61,102 @@ test("stages add nudges, recaps, then overlap detection for shifted ranges", asy
   for (const mode of ["checkpoint", "nudge", "recap", "investigate"]) {
     const hooks = setup(mode);
     await save(hooks, { objective: "diagnose" });
-    const result = hooks.message_end({ message: read() });
+    const result = toolTurn(hooks);
     assert.equal(!!result, mode !== "checkpoint");
-    assert.equal(!!result?.message.content.at(-1).text.includes("diagnose"), ["recap","investigate"].includes(mode));
-    const repeat = hooks.message_end({ message: read(fixture.slice(3, 240)) });
+    assert.equal(!!result?.includes("diagnose"), ["recap","investigate"].includes(mode));
+    const repeat = toolTurn(hooks, read(fixture.slice(3, 240)));
     assert.equal(!!repeat, mode === "investigate");
   }
 });
 
-test("only strict checkpoints require sequential batches", () => {
-  for (const mode of ["checkpoint", "nudge", "recap", "investigate", "strict"]) {
+test("the ten-call instruction applies to reminder modes without adding a gate", () => {
+  for (const mode of ["checkpoint", "nudge", "recap", "investigate", "gated", "strict"]) {
     const tools = {};
-    setup(mode, tools);
-    assert.equal(tools.investigation.executionMode, mode === "strict" ? "sequential" : undefined);
+    const hooks = setup(mode, tools);
+    assert.equal(tools.investigation.promptGuidelines.join(" ").includes("every 10 tool calls"), mode !== "checkpoint");
+    for (let i = 0; i < 10; i++) assert.equal(toolTurn(hooks, read(["small"])), undefined);
+    assert.equal(hooks.tool_call?.({ toolName: "read" }), undefined);
   }
+});
+
+test("scheduled reminders request the next call and adapt to saved evidence", async () => {
+  const hooks = setup("investigate");
+  const first = toolTurn(hooks);
+  assert.match(first, /Make investigation your next tool call/);
+  assert.match(first, /1 tool call without a checkpoint/);
+  assert.match(first, /Set objective/);
+  assert.match(first, /insufficientEvidence/);
+  const entry = await save(hooks, { objective: "diagnose", hypothesis: "race" });
+  const small = { type: "message", message: read(["small"]) };
+  hooks.session_tree({}, { sessionManager: { getBranch: () => [entry, small] } });
+  const next = toolTurn(hooks);
+  assert.match(next, /2 tool calls since the last checkpoint/);
+  assert.match(next, /outcome and reason/);
+  assert.doesNotMatch(next, /Set objective|insufficientEvidence/);
+});
+
+test("parallel results stay intact and produce one standalone reminder", async () => {
+  const hooks = setup("investigate");
+  for (const message of [read(), read(), read(["small"])]) {
+    assert.equal(hooks.message_end({ message }), undefined);
+    assert.equal(message.content.length, 1);
+  }
+  const { entries } = hooks.turn_end();
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].type, "custom_message");
+  assert.equal(entries[0].display, false);
+  assert.match(entries[0].content, /Repeated output.*\nUpdate investigation now/);
+  assert.equal(hooks.turn_end(), undefined);
+  assert.equal((await report(hooks)).reminders, 1);
+});
+
+test("a changed checkpoint cancels pending reminders in the same batch", async () => {
+  const hooks = setup("investigate");
+  hooks.message_end({ message: read() });
+  hooks.message_end({ message: read() });
+  await save(hooks, { objective: "diagnose", facts: "new finding" });
+  assert.equal(toolTurn(hooks, read(["small"])), undefined);
+  assert.equal((await report(hooks)).reminders, 0);
+});
+
+test("legacy inline reminders survive replay without a second reminder", async () => {
+  const hooks = setup("investigate");
+  const message = read();
+  message.content.push({ type: "text", text: "\n[Investigation] Record new findings" });
+  hooks.session_start({}, { sessionManager: { getBranch: () => [{ type: "message", message }] } });
+  assert.equal(toolTurn(hooks, read(["small"])), undefined);
+  assert.equal((await report(hooks)).reminders, 1);
+});
+
+test("only modes that require checkpoints use sequential batches", () => {
+  for (const mode of ["checkpoint", "nudge", "recap", "investigate", "gated", "strict"]) {
+    const tools = {};
+    const hooks = setup(mode, tools);
+    const gated = mode === "gated" || mode === "strict";
+    assert.equal(Boolean(hooks.tool_call), gated);
+    assert.equal(tools.investigation.executionMode, gated ? "sequential" : undefined);
+  }
+});
+
+test("gated mode requires changed notes but allows facts alone and deferred reviews", async () => {
+  const hooks = setup("gated");
+  const first = await save(hooks, { objective: "test", facts: "a.c:1" });
+  const branch = [first, { type: "message", message: read(["x".repeat(96000)]) }];
+  hooks.session_start({}, { sessionManager: { getBranch: () => branch } });
+  await save(hooks, {});
+  await save(hooks, { facts: "a.c:1" });
+  assert.equal(hooks.tool_call({ toolName: "investigation" }), undefined);
+  const block = hooks.tool_call({ toolName: "bash" });
+  assert.ok(block.block);
+  hooks.message_end({ message: { ...read([block.reason]), isError: true } });
+  await save(hooks, { facts: "a.c:2" });
+  assert.equal(hooks.tool_call({ toolName: "bash" }), undefined);
+  await save(hooks, { hypothesis: "race" });
+  await save(hooks, { hypothesis: "cache" });
+  const metrics = await report(hooks);
+  assert.equal(metrics.mode, "gated");
+  assert.equal(metrics.enforced, 1);
+  assert.deepEqual(metrics.pendingReviews, [1]);
 });
 
 test("only changed notes release strict gate, including on resume", async () => {
@@ -159,7 +246,7 @@ test("evidence accumulates across checkpoints and survives branch replay with a 
   const branch = [];
   for (let i = 0; i < 5; i++) {
     const entry = await save(hooks, {
-      objective: "find cause", facts: "same fact\n" + i + ".c:11 " + "a".repeat(800),
+      objective: "find cause", hypothesis: "cache", next: "Check cache age", facts: "same fact\n" + i + ".c:11 " + "a".repeat(800),
       ruledOut: "race\ncase " + i,
     });
     assert.ok(entry.message.details.checkpoint.facts.length < 1800);
@@ -207,12 +294,164 @@ test("hypothesis reviews and open questions follow the active branch", async () 
   assert.doesNotMatch((await hooks.execute({ historyPage: 1 })).content[0].text, /single thread/);
 });
 
+test("refinements preserve revisions and review IDs across resume and branching", async () => {
+  const hooks = setup("gated");
+  const first = await save(hooks, { objective: "why", hypothesis: "race" });
+  const second = await save(hooks, { hypothesisAction: "refine", hypothesis: "write race" });
+  const third = await save(hooks, { hypothesisAction: "refine", hypothesis: "two writers" });
+  assert.equal(third.message.content[0].text, "Checkpoint saved.");
+  assert.match(toolTurn(hooks), /hypothesisAction=refine/);
+  const replaced = await save(hooks, { hypothesisAction: "replace", hypothesis: "cache" });
+  assert.match(replaced.message.content[0].text, /Review hypothesis #1/);
+  const branch = [first, second, third, replaced];
+  const resumed = setup("gated");
+  resumed.session_start({}, { sessionManager: { getBranch: () => branch } });
+  const stats = await report(resumed);
+  assert.equal(stats.hypothesisRefinements, 2);
+  assert.equal(stats.hypothesisChanges, 1);
+  assert.equal(stats.unresolvedHypotheses, 1);
+  assert.deepEqual(stats.pendingReviews, [1]);
+  await save(resumed, { reviewId: 1, outcome: "contradicted", reason: "one writer" });
+  const page = (await resumed.execute({ historyPage: 1 })).content[0].text;
+  assert.match(page, /#1 revision 1: race.*#1 revision 2: write race.*#1 contradicted: two writers/s);
+  resumed.session_tree({}, { sessionManager: { getBranch: () => [first, second] } });
+  const earlier = await report(resumed);
+  assert.equal(earlier.hypothesisRefinements, 1);
+  assert.equal(earlier.unresolvedHypotheses, 0);
+  assert.deepEqual(earlier.pendingReviews, []);
+  const active = (await resumed.execute({ historyPage: 1 })).content[0].text;
+  assert.match(active, /Active revision 1: race.*hypothesis: write race/s);
+  assert.doesNotMatch(active, /two writers|cache/);
+});
+
+test("strict refinements need no review and resolutions need no replacement", async () => {
+  const hooks = setup("strict");
+  const first = await save(hooks, { objective: "why", hypothesis: "race", next: "check writes" });
+  const refine = await save(hooks, { hypothesisAction: "refine", hypothesis: "two writers" });
+  const replace = await save(hooks, { hypothesisAction: "replace", hypothesis: "cache",
+    outcome: "contradicted", reason: "one writer", next: "check age" });
+  const resolve = await save(hooks, { hypothesisAction: "resolve", outcome: "supported", reason: "stale entry" });
+  const branch = [first, refine, replace, resolve];
+  hooks.session_tree({}, { sessionManager: { getBranch: () => branch } });
+  const stats = await report(hooks);
+  assert.equal(stats.hypothesisRefinements, 1);
+  assert.equal(stats.hypothesisChanges, 2);
+  assert.equal(stats.unresolvedHypotheses, 0);
+  assert.deepEqual(stats.pendingReviews, []);
+  assert.match((await hooks.execute({ historyPage: 1 })).content[0].text, /#2 supported: cache \(stale entry\)/);
+  assert.doesNotMatch((await hooks.execute({})).content[0].text, /hypothesis:|next:/);
+});
+
+test("invalid actions and duplicate refinements cannot release a block", async () => {
+  const hooks = setup("strict");
+  await assert.rejects(hooks.execute({ objective: "why", hypothesisAction: "refine", hypothesis: "race" }), /initial/);
+  await save(hooks, { objective: "why", hypothesis: "race", next: "inspect" });
+  toolTurn(hooks, read(["x".repeat(96000)]));
+  const before = await report(hooks);
+  for (const update of [
+    { hypothesisAction: "refine", hypothesis: " " },
+    { hypothesisAction: "refine", hypothesis: "writer race", outcome: "supported", reason: "trace" },
+    { hypothesisAction: "replace", hypothesis: "cache" },
+    { hypothesisAction: "resolve", outcome: "unresolved", reason: "unknown" },
+    { hypothesisAction: "resolve", outcome: "supported", reason: " " },
+    { hypothesisAction: "resolve", outcome: "supported", reason: "trace", hypothesis: "new" },
+  ]) await assert.rejects(hooks.execute(update));
+  assert.deepEqual(await report(hooks), before);
+  await save(hooks, { hypothesisAction: "refine", hypothesis: " race " });
+  assert.ok(hooks.tool_call({ toolName: "read" }).block);
+  await save(hooks, { hypothesisAction: "refine", hypothesis: "writer race" });
+  assert.equal(hooks.tool_call({ toolName: "read" }), undefined);
+});
+
+test("strict mode requires a hypothesis and a next check after initial exploration", async () => {
+  const hooks = setup("strict");
+  const objective = await save(hooks, { objective: "why" });
+  await assert.rejects(hooks.execute({ objective: "changed only" }), /progress/);
+  const first = await save(hooks, { facts: "first" });
+  for (let i = 0; i < 3; i++) hooks.message_end({ message: read() });
+  const before = await report(hooks);
+  await assert.rejects(hooks.execute({ facts: "second", next: "trace" }), /hypothesis/);
+  await assert.rejects(hooks.execute({ objective: "reworded" }), /hypothesis/);
+  await assert.rejects(hooks.execute({ hypothesis: "race", next: "  " }), /next/);
+  await assert.rejects(hooks.execute({ insufficientEvidence: "  ", next: "trace" }), /hypothesis/);
+  assert.deepEqual(await report(hooks), before);
+  assert.ok(hooks.tool_call({ toolName: "bash" }).block);
+  assert.doesNotMatch((await hooks.execute({})).content[0].text, /second|reworded/);
+  assert.match((await hooks.execute({ historyPage: 1 })).content[0].text, /first/);
+  await save(hooks, { hypothesis: "race", facts: "second", next: "Check the thread IDs" });
+  assert.equal(hooks.tool_call({ toolName: "read" }), undefined);
+  await save(hooks, { facts: "third" });
+  hooks.session_tree({}, { sessionManager: { getBranch: () => [objective, first] } });
+  await assert.rejects(hooks.execute({ facts: "fourth" }), /hypothesis/);
+  hooks.session_tree({}, { sessionManager: { getBranch: () => [objective] } });
+  await save(hooks, { facts: "new branch" });
+});
+
+test("strict mode accepts an evidence gap until the agent proposes a hypothesis", async () => {
+  const hooks = setup("strict");
+  await save(hooks, { objective: "why", facts: "single trace" });
+  const gap = await save(hooks, { insufficientEvidence: "Missing timestamps", next: "Check the log clock" });
+  assert.equal(gap.message.details.checkpoint.insufficientEvidence, "Missing timestamps");
+  await assert.rejects(hooks.execute({ facts: "another trace" }), /insufficientEvidence/);
+  await assert.rejects(hooks.execute({ hypothesis: "race", insufficientEvidence: "missing" }), /both/);
+  const proposed = await save(hooks, { hypothesis: "race", next: "Compare timestamps" });
+  assert.equal(proposed.message.details.checkpoint.insufficientEvidence, undefined);
+  await assert.rejects(hooks.execute({ insufficientEvidence: "missing", next: "trace" }), /outcome/);
+  const cleared = await save(hooks, { insufficientEvidence: "missing", next: "trace", outcome: "unresolved", reason: "no timestamps" });
+  assert.ok(!cleared.message.details.checkpoint.hypothesis);
+});
+
+test("legacy checkpoints restore without a hypothesis and advisory modes stay optional", async () => {
+  const original = setup("investigate");
+  const branch = [await save(original, { objective: "why", facts: "one" }), await save(original, { facts: "two" })];
+  const hooks = setup("strict");
+  hooks.session_start({}, { sessionManager: { getBranch: () => branch } });
+  assert.match((await hooks.execute({})).content[0].text, /one\ntwo/);
+  assert.match(toolTurn(hooks), /insufficientEvidence/);
+  await assert.rejects(hooks.execute({ facts: "three" }), /hypothesis/);
+});
+
+test("strict replacements require a review in the same update and preserve the gate on failure", async () => {
+  const hooks = setup("strict");
+  await save(hooks, { objective: "why", hypothesis: "race", next: "Check thread ownership" });
+  await save(hooks, { hypothesis: " race ", facts: "a.c:1" });
+  for (let i = 0; i < 3; i++) hooks.message_end({ message: read() });
+  await assert.rejects(hooks.execute({ hypothesis: "cache", facts: "discard" }), /outcome.*reason/);
+  await assert.rejects(hooks.execute({ hypothesis: "" }), /outcome.*reason/);
+  await assert.rejects(hooks.execute({ hypothesis: "cache", outcome: "unresolved", reason: "  " }), /reason/);
+  assert.ok(hooks.tool_call({ toolName: "bash" }).block);
+  assert.doesNotMatch((await hooks.execute({})).content[0].text, /discard|cache/);
+  await save(hooks, { hypothesis: "cache", outcome: "unresolved", reason: "No trace yet" });
+  assert.equal(hooks.tool_call({ toolName: "bash" }), undefined);
+  const stats = await report(hooks);
+  assert.equal(stats.hypothesisChanges, 1);
+  assert.equal(stats.unresolvedHypotheses, 1);
+  assert.deepEqual(stats.pendingReviews, []);
+});
+
+test("reminders repeat pending reviews across resume until the agent gives a reason", async () => {
+  const original = setup("investigate");
+  const first = await save(original, { objective: "why", hypothesis: "race", next: "Check thread ownership" });
+  const second = await save(original, { hypothesis: "cache" });
+  const reminder = hooks => toolTurn(hooks);
+  assert.match(reminder(original), /Pending review.*#1.*race/);
+  const resumed = setup("strict");
+  resumed.session_start({}, { sessionManager: { getBranch: () => [first, second] } });
+  assert.match(reminder(resumed), /Pending review.*#1.*race/);
+  await assert.rejects(resumed.execute({
+    hypothesis: "ordering", reviewId: 1, outcome: "contradicted", reason: "trace",
+  }), /reviewId/);
+  await save(resumed, { reviewId: 1, outcome: "unresolved", reason: "missing trace" });
+  assert.doesNotMatch(reminder(resumed), /Pending review/);
+  assert.deepEqual((await report(resumed)).pendingReviews, []);
+});
+
 test("metrics count real blocks and reminders once, omit notes and survive replay", async () => {
   const hooks = setup("strict");
   const entries = [];
   function emit(message) {
-    const result = hooks.message_end({ message });
-    entries.push({ type: "message", message: result?.message ?? message });
+    hooks.message_end({ message });
+    entries.push({ type: "message", message }, ...(hooks.turn_end()?.entries ?? []));
   }
   entries.push(await save(hooks, { objective: "secret-note" }));
   emit({ role: "assistant", content: [], model: "test-model", usage: {
@@ -252,7 +491,126 @@ test("legacy snapshots recover earlier evidence and session-only reviews remain 
   assert.deepEqual(await output(fresh.list_investigations({})), []);
 });
 
+test("dashboard tracks each reminder interval separately from total growth", async () => {
+  for (const mode of ["checkpoint", "nudge", "recap", "investigate"]) {
+    const hooks = setup(mode);
+    const theme = { fg: (_, s) => s, bg: (_, s) => s, bold: s => s };
+    let panel;
+    const open = hooks.command("", {
+      mode: "tui", isIdle: () => false, sessionManager: { getHeader: () => undefined },
+      ui: { custom: factory => new Promise(done => {
+        panel = factory({ terminal: { rows: 28 }, requestRender() {} }, theme, {}, done);
+      }) },
+    });
+    const screen = () => panel.render(80).join("\n");
+    toolTurn(hooks, read(["x".repeat(16000)]));
+    assert.doesNotMatch(screen(), /Block in/);
+    if (mode === "checkpoint") {
+      assert.match(screen(), /Since last save +~4,000 tokens/);
+      assert.doesNotMatch(screen(), /% +~|Next reminder/);
+    } else {
+      assert.match(screen(), /50% +~4,000 \/ 8,000 tokens/);
+      toolTurn(hooks, read(["y".repeat(16000)]));
+      assert.match(screen(), /0% +~0 \/ 8,000 tokens/);
+      assert.match(screen(), /Next reminder in ~8,000 tokens.*~8,000 since last save/);
+      toolTurn(hooks, read(["z".repeat(8000)]));
+      assert.match(screen(), /25% +~2,000 \/ 8,000 tokens/);
+      await save(hooks, { objective: "diagnose" });
+      assert.match(screen(), /0% +~0 \/ 8,000 tokens/);
+    }
+    panel.handleInput("\x1b");
+    await open;
+  }
+});
+
+test("dashboard follows live calls and lets the user inspect earlier checkpoints", async t => {
+  const start = Date.parse("2026-12-19T21:00:00Z");
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: start + 3599000 });
+  const { visibleWidth } = await import("@earendil-works/pi-tui");
+  const hooks = setup("strict");
+  let panel, renders = 0;
+  const tui = { terminal: { rows: 28 }, requestRender() { renders++; } };
+  const theme = { fg: (_, s) => s, bg: (_, s) => s, bold: s => s };
+  const ctx = {
+    mode: "tui", isIdle: () => false,
+    sessionManager: { getHeader: () => ({ timestamp: new Date(start).toISOString() }) },
+    ui: { custom(factory, options) {
+      assert.equal(options.overlay, true);
+      return new Promise(done => { panel = factory(tui, theme, {}, done); });
+    } },
+  };
+  const open = hooks.command("", ctx);
+  const screen = () => panel.render(80).join("\n");
+  assert.match(screen(), /Running.*strict.*session/);
+  assert.match(screen(), /Total 00:59:59/);
+  const initialRenders = renders;
+  t.mock.timers.tick(1000);
+  assert.equal(renders, initialRenders + 1);
+  assert.match(screen(), /Total 01:00:00/);
+  assert.match(screen(), /No checkpoint yet/);
+  await save(hooks, { objective: "diagnose", facts: "line one\nline two" });
+  assert.match(screen(), /Fact lines 2/);
+  assert.match(screen(), /No hypothesis recorded/);
+  assert.match(screen(), /No pending reviews/);
+  assert.ok(panel.render(80).every(line => visibleWidth(line) === 80));
+  await save(hooks, { hypothesis: "previous", next: "Inspect the trace" });
+  assert.match(screen(), /Hypothesis +previous/);
+  assert.doesNotMatch(screen(), /No hypothesis recorded/);
+  for (let i = 0; i < 3; i++) hooks.message_end({ message: read() });
+  assert.match(screen(), /100% +~[0-9,]+ \/ 24,000 tokens/);
+  assert.match(screen(), /Checkpoint required/);
+  const block = hooks.tool_call({ toolName: "read" });
+  hooks.message_end({ message: { ...read([block.reason]), isError: true } });
+  await save(hooks, { hypothesis: "current\u001b[31m text", outcome: "supported", reason: "trace" });
+  assert.match(screen(), /Last save at call #7/);
+  assert.match(screen(), /2 voluntary.*1 after a block/);
+  assert.ok(renders >= 6);
+  panel.handleInput("\t");
+  assert.match(screen(), /Total 01:00:00/);
+  assert.match(screen(), /#7.*Saved after block/);
+  assert.match(screen(), /#6.*Blocked/);
+  assert.match(screen(), /#1.*Voluntary save/);
+  panel.handleInput("\x1b[C");
+  assert.match(screen(), /current text/);
+  assert.doesNotMatch(screen(), /\x1b/);
+  panel.handleInput("[");
+  assert.match(screen(), /previous/);
+  panel.handleInput("]");
+  assert.match(screen(), /current text/);
+  tui.terminal.rows = 12;
+  const narrow = panel.render(34);
+  assert.match(narrow.join("\n"), /Total 01:00:00/);
+  assert.ok(narrow.length <= 12 && narrow.every(line => visibleWidth(line) <= 34));
+  panel.handleInput("\x1b[F");
+  assert.match(panel.render(34).join("\n"), /line two/);
+  panel.handleInput("\x1b");
+  await open;
+  const before = renders;
+  t.mock.timers.tick(2000);
+  hooks.message_end({ message: read() });
+  assert.equal(renders, before);
+});
+
+test("summary stays available outside the TUI and on explicit request", async () => {
+  const hooks = setup("strict");
+  for (const [mode, command] of [["tui", "summary"], ["rpc", ""]]) {
+    let output;
+    await hooks.command(command, { mode, ui: { notify(text) { output = text; } } });
+    assert.match(output, /session.*strict/);
+  }
+});
+
 const settingsPath = join(agent, "investigation.json");
+
+test("gated mode honors the configured enforcement threshold", () => {
+  writeFileSync(settingsPath, '{"mode":"gated","checkpointTokens":10,"enforceTokens":40}');
+  const hooks = setup();
+  toolTurn(hooks, read(["x".repeat(156)]));
+  assert.equal(hooks.tool_call({ toolName: "read" }), undefined);
+  toolTurn(hooks, read(["xxxx"]));
+  assert.ok(hooks.tool_call({ toolName: "read" }).block);
+  rmSync(settingsPath);
+});
 
 test("file defaults activate the extension and configure both thresholds", () => {
   delete process.env.PI_INVESTIGATION_STORAGE;
@@ -262,8 +620,8 @@ test("file defaults activate the extension and configure both thresholds", () =>
   }));
   const hooks = setup();
   hooks.session_start({}, { sessionManager: { getBranch: () => [] } });
-  const result = hooks.message_end({ message: read(["x".repeat(40)]) });
-  assert.match(result.message.content.at(-1).text, /Record new findings/);
+  const result = toolTurn(hooks, read(["x".repeat(40)]));
+  assert.match(result, /Record new findings/);
   assert.equal(hooks.tool_call({ toolName: "read" }), undefined);
   hooks.message_end({ message: read(["x".repeat(120)]) });
   assert.ok(hooks.tool_call({ toolName: "read" }).block);

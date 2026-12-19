@@ -1,12 +1,19 @@
-const fields = ["objective", "facts", "hypothesis", "ruledOut", "questions", "next"] as const;
+const fields = ["objective", "facts", "hypothesis", "insufficientEvidence", "ruledOut", "questions", "next"] as const;
 export type Notes = Partial<Record<typeof fields[number], string>>;
 export type Update = Notes & {
   resolved?: string;
+  hypothesisAction?: "refine" | "replace" | "resolve";
   reviewId?: number;
   outcome?: "supported" | "contradicted" | "unresolved";
   reason?: string;
 };
-type Transition = { id: number; hypothesis: string; outcome: NonNullable<Update["outcome"]>; reason?: string };
+type Transition = {
+  id: number;
+  hypothesis: string;
+  revisions: string[];
+  outcome: NonNullable<Update["outcome"]>;
+  reason?: string;
+};
 
 const lines = (text = "") => text.split("\n").map(line => line.trim()).filter(Boolean);
 const unique = (old = "", added = "") => [...new Set([...lines(old), ...lines(added)])].join("\n");
@@ -34,8 +41,11 @@ export function recap(notes: Notes) {
 export function evidence() {
   let notes: Notes = {};
   let history: Transition[] = [];
+  let revisions: string[] = [];
+  let refinements = 0;
+  let explored = false;
 
-  function prepare(args: Update) {
+  function prepare(args: Update, strict = false) {
     const next = { ...notes };
     for (const key of fields) {
       const value = args[key]?.trim();
@@ -50,13 +60,48 @@ export function evidence() {
       if ([...resolved].some(q => !pending.includes(q))) throw new Error("Use the exact text of each open question.");
       next.questions = pending.filter(q => !resolved.has(q)).join("\n");
     }
+    if (args.hypothesis?.trim() && args.insufficientEvidence?.trim()) {
+      throw new Error("Do not supply both hypothesis and insufficientEvidence.");
+    }
+    if (args.hypothesis?.trim()) delete next.insufficientEvidence;
+    if (args.insufficientEvidence?.trim()) delete next.hypothesis;
     const previous = notes.hypothesis;
+    const action = args.hypothesisAction;
+    const resolving = action === "resolve";
+    if (action && !previous) throw new Error("Set an initial hypothesis without hypothesisAction.");
+    if (action && args.reviewId !== undefined) throw new Error("Review older hypotheses separately.");
+    if (resolving) {
+      if (args.hypothesis !== undefined || args.insufficientEvidence !== undefined) {
+        throw new Error("Omit hypothesis and insufficientEvidence when resolving. Use replace for another explanation.");
+      }
+      if (!["supported", "contradicted"].includes(args.outcome ?? "") || !args.reason?.trim()) {
+        throw new Error("To resolve, give a supported or contradicted outcome and a reason.");
+      }
+      delete next.hypothesis;
+      if (args.next === undefined) delete next.next;
+    } else if (action && !args.hypothesis?.trim()) {
+      throw new Error("Supply the new hypothesis text to refine or replace it.");
+    }
+    if (action === "refine" && (args.outcome !== undefined || args.reason !== undefined)) {
+      throw new Error("Omit outcome and reason for a refinement. Use replace or resolve to review the current hypothesis.");
+    }
+    if (action === "replace" && previous === next.hypothesis) throw new Error("Supply a different hypothesis to replace it.");
     const changed = previous && previous !== next.hypothesis;
+    const refining = changed && action === "refine";
+    const closing = changed && !refining;
+    if (closing && strict) {
+      if (args.reviewId !== undefined && args.reviewId !== history.length + 1) {
+        throw new Error("Review older hypotheses separately. Omit reviewId when replacing the current hypothesis.");
+      }
+      if (!args.outcome || !args.reason?.trim()) {
+        throw new Error("No changes saved. Retry with an outcome and reason for the previous hypothesis. Use supported, contradicted or unresolved.");
+      }
+    }
     const transitions = [...history];
     let reviewed = false;
-    if (changed) transitions.push({ id: history.length + 1, hypothesis: previous, outcome: "unresolved" });
+    if (closing) transitions.push({ id: history.length + 1, hypothesis: previous, revisions, outcome: "unresolved" });
     if (args.outcome) {
-      const id = args.reviewId ?? (changed ? transitions.length : 0);
+      const id = args.reviewId ?? (closing ? transitions.length : 0);
       const entry = transitions[id - 1];
       if (!entry) throw new Error("Specify a valid reviewId or replace the active hypothesis.");
       const reason = args.reason?.trim();
@@ -66,19 +111,52 @@ export function evidence() {
     } else if (args.reviewId !== undefined || args.reason !== undefined) {
       throw new Error("Include an outcome with the review.");
     }
-    const prompt = changed && !transitions.at(-1)?.reason
+    const changes = fields.filter(key => (notes[key] ?? "") !== (next[key] ?? ""));
+    const substantive = changes.some(key => key !== "objective");
+    if (strict && !explored && notes.objective && changes.length && !substantive) {
+      throw new Error("Include investigation progress when revising the objective.");
+    }
+    if (strict && explored && changes.length && !resolving) {
+      if (!next.hypothesis && !args.insufficientEvidence?.trim()) {
+        throw new Error("No changes saved. Provide a hypothesis or explain what is missing in insufficientEvidence. Include the next check in next.");
+      }
+      if (!next.next) throw new Error("No changes saved. Use next to describe a check that tests the hypothesis or supplies the missing evidence.");
+    }
+    const prompt = closing && !transitions.at(-1)?.reason
       ? ` Review hypothesis #${transitions.length} ("${previous.slice(0, 160)}"). Supply reviewId, outcome and reason.`
       : "";
     return {
       notes: next, prompt,
-      changed: reviewed || fields.some(key => (notes[key] ?? "") !== (next[key] ?? "")),
-      commit() { notes = next; history = transitions; },
+      changed: reviewed || changes.length > 0,
+      commit() {
+        if (refining) {
+          revisions.push(previous);
+          refinements++;
+        } else if (closing) revisions = [];
+        notes = next;
+        history = transitions;
+        explored ||= substantive;
+      },
     };
+  }
+
+  function pendingReminder() {
+    const pending = history.filter(entry => !entry.reason);
+    if (!pending.length) return "";
+    const ids = pending.slice(0, 3).map(entry => "#" + entry.id).join(", ");
+    const more = pending.length > 3 ? " and " + (pending.length - 3) + " more" : "";
+    const first = pending[0];
+    const excerpt = first.hypothesis.replace(/\s+/g, " ").slice(0, 120);
+    return `Pending reviews: ${ids}${more}. Review #${first.id} (${JSON.stringify(excerpt)}) separately with reviewId, outcome and reason.`;
   }
 
   function page(number: number) {
     const text = [
-      ...history.map(h => `#${h.id} ${h.outcome}: ${h.hypothesis} (${h.reason || "needs review"})`),
+      ...history.flatMap(h => [
+        ...h.revisions.map((text, i) => `#${h.id} revision ${i + 1}: ${text}`),
+        `#${h.id} ${h.outcome}: ${h.hypothesis} (${h.reason || "needs review"})`,
+      ]),
+      ...revisions.map((text, i) => `Active revision ${i + 1}: ${text}`),
       format(notes),
     ].join("\n");
     const count = Math.max(1, Math.ceil(text.length / 1700));
@@ -87,11 +165,13 @@ export function evidence() {
   }
 
   return {
-    prepare, page,
+    prepare, page, pendingReminder,
+    explored: () => explored,
     notes: () => notes,
     metrics: () => ({
       facts: lines(notes.facts).length, excludedCauses: lines(notes.ruledOut).length,
       openQuestions: lines(notes.questions).length, hypothesisChanges: history.length,
+      hypothesisRefinements: refinements,
       unresolvedHypotheses: history.filter(h => h.outcome === "unresolved").length,
       pendingReviews: history.filter(h => !h.reason).map(h => h.id),
     }),

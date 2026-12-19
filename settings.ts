@@ -1,7 +1,12 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-export const modes = ["checkpoint", "nudge", "recap", "investigate", "strict"];
+export const modes = ["checkpoint", "nudge", "recap", "investigate", "gated", "strict"];
+
+export function requiresCheckpoint(mode: string) {
+  return mode === "gated" || mode === "strict";
+}
+
 const defaults = { mode: "off", storage: "repo", checkpointTokens: 8000, enforceTokens: 24000 };
 
 function readSettings(path: string) {
