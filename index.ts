@@ -19,6 +19,45 @@ const missingHypothesisReason = "Call investigation before continuing. Put the s
   "If the cause is unclear, identify the missing evidence in insufficientEvidence.";
 const tokens = (text: string) => Math.ceil(text.length / 4);
 
+const parameters = Type.Object({
+  objective: Type.Optional(Type.String({ description: "Omit after the first save unless the goal changes." })),
+  facts: Type.Optional(Type.String({ description: `Only new evidence. Maximum ${factsLimit} characters.` })),
+  insufficientEvidence: Type.Optional(Type.String()),
+  hypothesisAction: Type.Optional(Type.Union([Type.Literal("refine"), Type.Literal("replace"), Type.Literal("resolve")], {
+    description: "Omit for the first hypothesis. Use refine for the same cause, replace for a different cause, resolve to close.",
+  })),
+  hypothesis: Type.Optional(Type.String({ description: "Put the suspected cause here, separate from facts." })), ruledOut: Type.Optional(Type.String()),
+  next: Type.Optional(Type.String()), questions: Type.Optional(Type.String()),
+  resolved: Type.Optional(Type.String()), reviewId: Type.Optional(Type.Integer({ minimum: 1 })),
+  outcome: Type.Optional(Type.Union([Type.Literal("supported"), Type.Literal("contradicted"), Type.Literal("unresolved")])),
+  reason: Type.Optional(Type.String()), historyPage: Type.Optional(Type.Integer({ minimum: 1 })),
+});
+
+// Normalize new tool calls only. Replay uses the update that the tool actually saved.
+function prepareFields(update: Update, current: Notes) {
+  const messages: string[] = [];
+  const unknown = Object.keys(update).filter(key => !Object.hasOwn(parameters.properties, key));
+  if (unknown.length) {
+    for (const key of unknown) Reflect.deleteProperty(update, key);
+    messages.push("Ignored unknown fields: " + unknown.map(key => JSON.stringify(key.slice(0, 64))).join(", ") + ".");
+  }
+  const facts = update.facts?.trimEnd().split(/\r?\n/);
+  const label = /^Hypothesis:\s*(.+)$/i;
+  const cause = facts?.at(-1)?.match(label)?.[1].trim();
+  if (facts && cause && update.hypothesis === undefined && facts.filter(line => label.test(line)).length === 1) {
+    if (current.hypothesis || update.insufficientEvidence || update.hypothesisAction || cause.length > fieldLimit) {
+      messages.push("The Hypothesis line remains in facts. Use the hypothesis field to change the active explanation.");
+    } else {
+      update.hypothesis = cause;
+      facts.pop();
+      if (facts.length) update.facts = facts.join("\n");
+      else delete update.facts;
+      messages.push("Moved the Hypothesis line from facts to hypothesis.");
+    }
+  }
+  return messages.length ? " " + messages.join(" ") : "";
+}
+
 // Count repeated blocks of output, including source read through shell commands.
 function repeated(text: string, seen: Set<string>) {
   const lines = text.split("\n");
@@ -284,19 +323,7 @@ export function installInvestigation(pi: ExtensionAPI) {
       "For replace, give the old outcome and reason. Use unresolved if uncertain. " +
       "For resolve, give supported or contradicted and a reason. Use reviewId separately for older hypotheses. " +
       "Empty input recalls notes. Use historyPage starting at 1 for full history.",
-    parameters: Type.Object({
-      objective: Type.Optional(Type.String({ description: "Omit after the first save unless the goal changes." })),
-      facts: Type.Optional(Type.String({ description: `Only new evidence. Maximum ${factsLimit} characters.` })),
-      insufficientEvidence: Type.Optional(Type.String()),
-      hypothesisAction: Type.Optional(Type.Union([Type.Literal("refine"), Type.Literal("replace"), Type.Literal("resolve")], {
-        description: "Omit for the first hypothesis. Use refine for the same cause, replace for a different cause, resolve to close.",
-      })),
-      hypothesis: Type.Optional(Type.String()), ruledOut: Type.Optional(Type.String()),
-      next: Type.Optional(Type.String()), questions: Type.Optional(Type.String()),
-      resolved: Type.Optional(Type.String()), reviewId: Type.Optional(Type.Integer({ minimum: 1 })),
-      outcome: Type.Optional(Type.Union([Type.Literal("supported"), Type.Literal("contradicted"), Type.Literal("unresolved")])),
-      reason: Type.Optional(Type.String()), historyPage: Type.Optional(Type.Integer({ minimum: 1 })),
-    }),
+    parameters,
     async execute(_id, args) {
       const { historyPage, ...update } = args;
       if (historyPage !== undefined) {
@@ -309,13 +336,14 @@ export function installInvestigation(pi: ExtensionAPI) {
           throw new Error(`No changes saved. Shorten ${field} from ${value.length} to ${limit} characters or fewer.`);
         }
       }
+      const feedback = prepareFields(update, state.log.notes());
       const { notes, changed, prompt } = state.log.prepare(update, settings.mode === "strict");
       if (changed && !notes.objective) throw new Error("Include the objective.");
       const snapshot = recap(notes);
       const status = "Checkpoint saved." + prompt;
       if (changed && policy === "off") state.checkpoint(update);
       return {
-        content: [{ type: "text", text: changed ? status : format(snapshot) || "No checkpoint yet." }],
+        content: [{ type: "text", text: (changed ? status : format(snapshot) || "No checkpoint yet.") + feedback }],
         details: changed && policy !== "off" ? { checkpoint: snapshot, update } : {},
       };
     },

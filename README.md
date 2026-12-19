@@ -154,6 +154,11 @@ The agent can request the same page with `{"historyPage": 1}`.
 
 ### Update a hypothesis
 
+Put the suspected cause in `hypothesis`. Keep observations in `facts`.
+If the last line of `facts` starts with `Hypothesis:`, the extension can move that line to the first hypothesis.
+It moves only one unambiguous label. An active hypothesis, an explicit hypothesis action or a new evidence gap prevents the move.
+The tool reports the move and identifies unknown fields. It never reinterprets saved checkpoints.
+
 Set the first `hypothesis` without an action. Omit the field if the explanation has not changed.
 
 Use `refine` when new evidence makes the same explanation more specific.

@@ -321,6 +321,38 @@ test("evidence accumulates across checkpoints and survives branch replay with a 
   await assert.rejects(restored.execute({ historyPage: 1, next: "mixed" }));
 });
 
+test("a labeled first hypothesis clears an earlier evidence gap and replays consistently", async () => {
+  const hooks = setup("gated");
+  const first = await save(hooks, { objective: "why", facts: "file:1", insufficientEvidence: "need trace" });
+  const second = await save(hooks, { facts: "file:2\nHypothesis: two writers", sufficientEvidence: "trace" });
+  assert.match(second.message.content[0].text, /Ignored unknown fields.*sufficientEvidence.*Moved/);
+  assert.deepEqual(second.message.details.update, { facts: "file:2", hypothesis: "two writers" });
+  assert.equal(second.message.details.checkpoint.insufficientEvidence, undefined);
+  hooks.session_start({}, { sessionManager: { getBranch: () => [first, second] } });
+  assert.equal((await report(hooks)).firstHypothesisCall, 2);
+  assert.match((await hooks.execute({})).content[0].text, /hypothesis: two writers/);
+  const bad = await hooks.execute({ sufficientEvidence: "trace" });
+  assert.match(bad.content[0].text, /Ignored unknown fields/);
+  assert.equal(bad.details.checkpoint, undefined);
+});
+
+test("an embedded label cannot replace an active cause or override explicit fields", async () => {
+  const hooks = setup("strict");
+  const first = await save(hooks, { objective: "why", insufficientEvidence: "no trace",
+    facts: "file:1\nHypothesis: tentative", next: "inspect" });
+  assert.equal(first.message.details.checkpoint.hypothesis, undefined);
+  assert.match(first.message.content[0].text, /remains in facts/);
+  await save(hooks, { hypothesis: "race" });
+  const later = await save(hooks, { facts: "file:2\nHypothesis: stale cache" });
+  assert.equal(later.message.details.checkpoint.hypothesis, "race");
+  assert.equal((await report(hooks)).hypothesisChanges, 0);
+  const other = setup("gated");
+  for (const facts of ["file:3 Hypothesis: race", "Hypothesis: a\nHypothesis: b", "Hypothesis: a\nfile:4"]) {
+    const result = await other.execute({ objective: "why", facts });
+    assert.equal(result.details.checkpoint.hypothesis, undefined);
+  }
+});
+
 test("hypothesis reviews and open questions follow the active branch", async () => {
   const hooks = setup("investigate");
   const first = await save(hooks, { objective: "why", hypothesis: "race", questions: "when?\nwhy?" });
