@@ -89,5 +89,11 @@ export function evidence() {
   return {
     prepare, page,
     notes: () => notes,
+    metrics: () => ({
+      facts: lines(notes.facts).length, excludedCauses: lines(notes.ruledOut).length,
+      openQuestions: lines(notes.questions).length, hypothesisChanges: history.length,
+      unresolvedHypotheses: history.filter(h => h.outcome === "unresolved").length,
+      pendingReviews: history.filter(h => !h.reason).map(h => h.id),
+    }),
   };
 }

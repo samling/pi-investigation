@@ -175,6 +175,25 @@ PI_INVESTIGATION_STORAGE=session PI_WORKING_METHOD=investigate pi
 Use the benchmark timestamps to measure elapsed time.
 Check the solution against the benchmark rubric separately.
 
+### Inspect and export the results
+
+Enter `/investigation` to see the counters and current notes.
+Enter `/investigation export` to save the counters as JSON.
+Pi shows the path to the new file under `~/.pi/agent/investigation-exports/` or your configured agent directory.
+The export includes the session ID, model and settings. It excludes note text and tool output.
+The export command writes this file even when you set `storage` to `off`.
+
+| Counter | Meaning |
+| --- | --- |
+| `voluntary` | Checkpoints without a strict block since the previous checkpoint |
+| `enforced` | Checkpoints after one or more strict blocks since the previous checkpoint |
+| `blockedCalls` | Individual calls that the extension blocked |
+| `pendingReviews` | IDs of previous hypotheses that still need a review |
+| `unresolvedHypotheses` | Hypotheses that need a review or have an explicit unresolved outcome |
+| `estimatedReminderTokens` | Estimated tokens in reminders that the extension added to tool results |
+| `contextTokens` | Total tokens that Pi reported for the latest model response, including output |
+| `cacheHitPercent` | Cache reads as a percentage of input tokens, including cache reads and writes |
+
 ### Interpret the counters
 
 - Pi supplies the input and cache read counts.

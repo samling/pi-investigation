@@ -1,3 +1,6 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { evidence, format, recap, type Notes, type Update } from "./evidence.ts";
 import { estimateTokens, getAgentDir, type ExtensionAPI, type ExtensionContext, type MessageEndEvent } from "@earendil-works/pi-coding-agent";
 import { repository } from "./repository.ts";
@@ -36,18 +39,26 @@ function tracker(level: number, interval: number, enforceTokens: number) {
   let growth = 0, last = 0, duplicate = 0, checkpoints = 0, calls = 0;
   let start = 0, end = 0;
   let input = 0, cached = 0, turns = 0, reminders = 0;
+  let blockedCalls = 0, enforced = 0, sinceBlock = false;
+  let repeatedReads = 0, reminderTokens = 0, cacheWrite = 0, contextTokens = 0;
+  let model = "";
   function checkpoint(update: Update) {
     const change = log.prepare(update);
     if (!change.changed) return;
     change.commit();
     growth = last = 0;
     checkpoints++;
+    if (sinceBlock) enforced++;
+    sinceBlock = false;
   }
   function observe(m: Message, replay = false) {
     if (m.role === "user" && !start) start = m.timestamp;
     end = m.timestamp;
     if (m.role === "assistant") {
       turns++;
+      model = m.model;
+      cacheWrite += m.usage.cacheWrite;
+      contextTokens = m.usage.totalTokens;
       input += m.usage.input;
       cached += m.usage.cacheRead;
       growth += estimateTokens(m);
@@ -64,10 +75,23 @@ function tracker(level: number, interval: number, enforceTokens: number) {
     const content = m.content.filter(c => c.type === "text").map(c => c.text);
     const saved = content.at(-1)?.startsWith(marker) ? content.pop() : undefined;
     const text = content.join("\n");
+    if (m.isError && text === blockedReason) {
+      blockedCalls++;
+      sinceBlock = true;
+    }
     growth += tokens(text);
     const overlap = ["read", "bash"].includes(m.toolName) ? repeated(text, seen) : 0;
     duplicate += overlap;
     const repeatedRead = overlap >= 256 && overlap * 8 >= text.length;
+    if (repeatedRead) repeatedReads++;
+    if (replay) {
+      if (saved) {
+        reminders++;
+        reminderTokens += tokens(saved);
+        if (saved.includes("Record new findings") || saved.includes("Update investigation now")) last = growth;
+      }
+      return;
+    }
     const due = level >= 1 && growth - last >= interval;
     const repeat = level >= 3 && repeatedRead;
     if (!due && !repeat) return;
@@ -82,18 +106,36 @@ function tracker(level: number, interval: number, enforceTokens: number) {
     }
     const reminder = marker + parts.join("\n");
     reminders++;
+    reminderTokens += tokens(reminder);
     return reminder;
   }
-  return {
-    observe, checkpoint,
-    log,
-    stale: () => growth >= enforceTokens,
-    summary: () => [
-      modes[level] + " | " + (start ? Math.round((end - start) / 1000) + "s, " : "") + turns + " turns, " + calls + " calls, " + checkpoints + " checkpoints, " + reminders + " reminders",
-      "Tokens: " + input + " input, " + cached + " cache read, ~" + duplicate + " repeated, ~" + growth + " since checkpoint",
+  function metrics() {
+    const total = input + cached + cacheWrite;
+    return {
+      mode: modes[level], model, checkpointTokens: interval, enforceTokens,
+      elapsedSeconds: start ? Math.round((end - start) / 1000) : 0,
+      turns, calls, blockedCalls, checkpoints, voluntary: checkpoints - enforced, enforced,
+      reminders, estimatedReminderTokens: reminderTokens, repeatedReads,
+      estimatedRepeatedTokens: duplicate, estimatedTokensSinceCheckpoint: growth,
+      contextTokens, input, cacheRead: cached, cacheWrite,
+      cacheHitPercent: total ? Math.round(1000 * cached / total) / 10 : null,
+      ...log.metrics(),
+    };
+  }
+  function summary() {
+    const stats = metrics();
+    return [
+      `${stats.mode} | ${stats.elapsedSeconds}s, ${turns} turns, ${calls} calls, ${blockedCalls} blocked`,
+      `Checkpoints: ${checkpoints} (${stats.voluntary} voluntary, ${enforced} after a block)`,
+      `Evidence: ${stats.facts} facts, ${stats.excludedCauses} exclusions, ${stats.openQuestions} open questions`,
+      `Hypotheses: ${stats.hypothesisChanges} changes, ${stats.unresolvedHypotheses} unresolved`,
+      stats.pendingReviews.length ? "Needs review: " + stats.pendingReviews.join(", ") : "",
+      `Tokens: ${contextTokens} last turn, ${input} input, ${cached} cache read (${stats.cacheHitPercent === null ? "n/a" : stats.cacheHitPercent + "%"}), ~${growth} since checkpoint`,
+      `${reminders} reminders (~${reminderTokens} tokens), ${repeatedReads} repeated reads (~${duplicate} repeated tokens)`,
       format(recap(log.notes())),
-    ].join("\n"),
-  };
+    ].filter(Boolean).join("\n");
+  }
+  return { log, observe, checkpoint, metrics, summary, stale: () => growth >= enforceTokens };
 }
 
 export default function investigation(pi: ExtensionAPI) {
@@ -194,7 +236,7 @@ export function installInvestigation(pi: ExtensionAPI) {
     }
   });
   pi.registerCommand("investigation", {
-    description: "Show notes and metrics. Use /investigation history to read earlier evidence.",
+    description: "Show notes and metrics. Use /investigation export to save metrics as JSON.",
     handler: async (args, ctx) => {
       const storage = store ? "repo" : policy === "off" ? "off" : "session";
       if (!args.trim()) return ctx.ui.notify(storage + " | " + state.summary(), "info");
@@ -206,7 +248,13 @@ export function installInvestigation(pi: ExtensionAPI) {
           return ctx.ui.notify(String(error), "warning");
         }
       }
-      ctx.ui.notify("Use /investigation or /investigation history [page].", "warning");
+      if (args.trim() !== "export") return ctx.ui.notify("Use /investigation, /investigation history [page] or /investigation export.", "warning");
+      const dir = join(getAgentDir(), "investigation-exports");
+      const path = join(dir, randomUUID() + ".json");
+      const report = { version: 1, storage, sessionId: ctx.sessionManager.getSessionId(), ...state.metrics() };
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      writeFileSync(path, JSON.stringify(report, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+      ctx.ui.notify(path, "info");
     },
   });
   return true;

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -145,6 +145,15 @@ test("session, off and non-persistent runs stay isolated", async () => {
   assert.deepEqual(await output(launch(cwd, "fresh").list_investigations({})), []);
 });
 
+async function report(hooks) {
+  let path;
+  await hooks.command("export", {
+    sessionManager: { getSessionId: () => "test" },
+    ui: { notify(value) { path = value; } },
+  });
+  return JSON.parse(readFileSync(path, "utf8"));
+}
+
 test("evidence accumulates across checkpoints and survives branch replay with a bounded recap", async () => {
   const hooks = setup("strict");
   const branch = [];
@@ -159,6 +168,9 @@ test("evidence accumulates across checkpoints and survives branch replay with a 
   const restored = setup("strict");
   restored.session_start({}, { sessionManager: { getBranch: () => branch } });
   assert.ok((await restored.execute({})).content[0].text.length <= 1800);
+  const stats = await report(restored);
+  assert.equal(stats.facts, 6);
+  assert.equal(stats.excludedCauses, 6);
   for (let i = 0; i < 3; i++) restored.message_end({ message: read() });
   const text = (await restored.execute({ historyPage: 1 })).content[0].text;
   assert.match(text, /0\.c:11/);
@@ -174,6 +186,7 @@ test("hypothesis reviews and open questions follow the active branch", async () 
   const second = await save(hooks, { hypothesis: "cache", resolved: "when?" });
   assert.match(second.message.content[0].text, /Review hypothesis #1/);
   assert.equal(second.message.details.checkpoint.questions, "why?");
+  assert.deepEqual((await report(hooks)).pendingReviews, [1]);
   await assert.rejects(hooks.execute({ reviewId: 4, outcome: "supported", reason: "test" }));
   await assert.rejects(hooks.execute({ resolved: "unknown?" }));
   await assert.rejects(hooks.execute({ reviewId: 1, outcome: "contradicted" }));
@@ -185,8 +198,43 @@ test("hypothesis reviews and open questions follow the active branch", async () 
   let display;
   await hooks.command("history 1", { ui: { notify(text) { display = text; } } });
   assert.equal(display, page);
+  const stats = await report(hooks);
+  assert.equal(stats.hypothesisChanges, 2);
+  assert.equal(stats.unresolvedHypotheses, 0);
+  assert.equal(stats.openQuestions, 1);
   hooks.session_tree({}, { sessionManager: { getBranch: () => [first, second] } });
+  assert.deepEqual((await report(hooks)).pendingReviews, [1]);
   assert.doesNotMatch((await hooks.execute({ historyPage: 1 })).content[0].text, /single thread/);
+});
+
+test("metrics count real blocks and reminders once, omit notes and survive replay", async () => {
+  const hooks = setup("strict");
+  const entries = [];
+  function emit(message) {
+    const result = hooks.message_end({ message });
+    entries.push({ type: "message", message: result?.message ?? message });
+  }
+  entries.push(await save(hooks, { objective: "secret-note" }));
+  emit({ role: "assistant", content: [], model: "test-model", usage: {
+    input: 10, cacheWrite: 10, cacheRead: 80, totalTokens: 110,
+  } });
+  for (let i = 0; i < 3; i++) emit(read());
+  const block = hooks.tool_call({ toolName: "read" });
+  for (let i = 0; i < 2; i++) emit({ ...read([block.reason]), isError: true });
+  emit({ ...read(["another error"]), isError: true });
+  entries.push(await save(hooks, { facts: "secret-note" }));
+  const stats = await report(hooks);
+  assert.equal(stats.voluntary, 1);
+  assert.equal(stats.enforced, 1);
+  assert.equal(stats.blockedCalls, 2);
+  assert.equal(stats.repeatedReads, 2);
+  assert.equal(stats.reminders, 3);
+  assert.ok(stats.estimatedReminderTokens > 0);
+  assert.equal(stats.cacheHitPercent, 80);
+  assert.equal(stats.contextTokens, 110);
+  assert.doesNotMatch(JSON.stringify(stats), /secret-note/);
+  hooks.session_tree({}, { sessionManager: { getBranch: () => entries } });
+  assert.deepEqual(await report(hooks), stats);
 });
 
 test("legacy snapshots recover earlier evidence and session-only reviews remain private", async () => {
