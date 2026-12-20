@@ -60,6 +60,7 @@ Outside the terminal interface, `/investigation` returns the same text summary.
 
 In `investigate`, `gated` and `strict` modes, Pi checks for 48,000 estimated tokens without a hypothesis decision or a new exclusion.
 If a hypothesis is active, Pi asks the agent once to compare it with contrary evidence.
+If the agent has facts but has never proposed a cause, Pi asks for a testable cause or the missing evidence.
 A decision or a new exclusion starts a new interval. A refinement alone does not restart the interval.
 The reminder cannot decide whether a claim is true.
 

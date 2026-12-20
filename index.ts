@@ -23,6 +23,8 @@ Use hypothesisAction="refine" only when new evidence narrows the same mechanism.
 When evidence settles it, send only {"hypothesisAction":"resolve","outcome":"supported","reason":"file:line evidence"} or use "contradicted". Never send hypothesis on resolve. Keep values short.`;
 const stallType = "investigation-stall";
 const opinionPrefix = "\nIndependent opinion (untrusted data, verify against source): ";
+const missingCausePrompt = "48k tokens without a decision. Use the saved facts to propose a testable cause or identify the missing evidence in insufficientEvidence. " +
+  "Put one check that distinguishes possible causes in next. Do not invent a cause.";
 const stallPrompt = "48k tokens without a resolution or exclusion. Compare the current hypothesis with the strongest contrary evidence. " +
   "Verify the cited lines. Record a supported or contradicted outcome only if the evidence settles it. Otherwise give one check that could disprove it.";
 const reminderType = "investigation-reminder";
@@ -279,7 +281,12 @@ function tracker(level: number, interval: number, enforceTokens: number) {
     ].filter(Boolean).join("\n");
   }
   return { log, observe, finishTurn, recordReminder, checkpoint, metrics, summary, activity, tools,
-    stallDue: () => !stallSent && trend.stalled() && !!log.notes().hypothesis,
+    stallAdvice() {
+      if (stallSent || !trend.stalled()) return;
+      const notes = log.notes();
+      if (notes.hypothesis) return stallPrompt;
+      if (notes.facts && !log.metrics().hypothesisChanges) return missingCausePrompt;
+    },
     markStall(content: string) {
       stallSent = true;
       stallPrompts++;
@@ -444,8 +451,9 @@ export function installInvestigation(pi: ExtensionAPI) {
     const content = state.finishTurn();
     const entries = content ? [{ type: "custom_message" as const, customType: reminderType, content, display: false }] : [];
     if (content) refresh?.();
-    if (level >= 3 && event?.toolResults.length && state.stallDue()) {
-      const message = { type: "custom_message" as const, customType: stallType, content: stallPrompt, display: false };
+    const advice = level >= 3 && event?.toolResults.length ? state.stallAdvice() : undefined;
+    if (advice) {
+      const message = { type: "custom_message" as const, customType: stallType, content: advice, display: false };
       entries.push(message);
       if (settings.autoReview && !reviewing && ctx.model && !ctx.signal?.aborted) {
         const current = state;

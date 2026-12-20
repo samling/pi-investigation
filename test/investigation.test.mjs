@@ -1293,3 +1293,20 @@ test("review and source settings support environment overrides", async () => {
   assert.equal(settings.checkReferences, true);
   assert.throws(() => loadSettings(agent, { PI_INVESTIGATION_AUTO_REVIEW: "yes" }), /1 or 0/);
 });
+
+test("stalled evidence can receive a review before the first hypothesis", async () => {
+  writeFileSync(settingsPath, '{"autoReview":true}');
+  const hooks = setup("gated");
+  await save(hooks, { objective: "bug", facts: "scene.c:5 render" });
+  let prompt;
+  const ctx = { model: { id: "test" }, ui: { notify() {} },
+    modelRegistry: { streamSimple(_, request) {
+      prompt = request.systemPrompt;
+      return { result: async () => ({ stopReason: "stop", usage: {}, content: [{ type: "text", text: "Check the render order." }] }) };
+    } } };
+  const first = stall(await finish(hooks, ctx));
+  assert.match(prompt, /No hypothesis is active/);
+  assert.match(first.content, /missing evidence/);
+  assert.match(first.content, /Check the render order/);
+  assert.equal(stall(await finish(hooks, ctx)), undefined);
+});
