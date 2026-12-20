@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { showDashboard, type Activity } from "./dashboard.ts";
 import { evidence, format, recap, type Notes, type Update } from "./evidence.ts";
 import { estimateTokens, getAgentDir, type ExtensionAPI, type ExtensionContext, type MessageEndEvent, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { progress } from "./progress.ts";
 import { repository } from "./repository.ts";
 import { Type } from "typebox";
 import { loadSettings, modes, requiresCheckpoint } from "./settings.ts";
@@ -81,6 +82,9 @@ function repeated(text: string, seen: Set<string>) {
 function tracker(level: number, interval: number, enforceTokens: number) {
   const seen = new Set<string>();
   const log = evidence();
+  const trend = progress();
+  const reads = new Map<string, string>();
+  let rejectedCheckpoints = 0;
   const activity: Activity[] = [];
   const tools = new Map<string, number>();
   let callsAtSave = 0;
@@ -97,6 +101,7 @@ function tracker(level: number, interval: number, enforceTokens: number) {
     const change = log.prepare(update);
     if (!change.changed) return;
     change.commit();
+    trend.save(log.metrics(), change.resolvedHypothesis);
     growth = last = 0;
     repeat = pendingTool = false;
     recapSent = false;
@@ -117,7 +122,14 @@ function tracker(level: number, interval: number, enforceTokens: number) {
       input += m.usage.input;
       output += m.usage.output ?? 0;
       cached += m.usage.cacheRead;
-      growth += estimateTokens(m);
+      const size = estimateTokens(m);
+      growth += size;
+      trend.add(size);
+      for (const call of m.content) {
+        if (call.type === "toolCall" && call.name === "read" && typeof call.arguments.path === "string") {
+          reads.set(call.id, call.arguments.path);
+        }
+      }
       return;
     }
     if (m.role !== "toolResult") return;
@@ -126,6 +138,7 @@ function tracker(level: number, interval: number, enforceTokens: number) {
     const event: Activity = { call: calls, tool: m.toolName, time: m.timestamp, label: m.isError ? "Error" : "" };
     activity.push(event);
     if (m.toolName === "investigation") {
+      if (m.isError) rejectedCheckpoints++;
       const details = m.details as { checkpoint?: Notes; update?: Update } | undefined;
       const update = details?.update ?? details?.checkpoint;
       if (!m.isError && update) checkpoint(update);
@@ -147,6 +160,10 @@ function tracker(level: number, interval: number, enforceTokens: number) {
     }
     growth += tokens(text);
     const overlap = ["read", "bash"].includes(m.toolName) ? repeated(text, seen) : 0;
+    const size = tokens(text);
+    trend.add(size, ["read", "bash"].includes(m.toolName) ? size : 0, overlap,
+      m.toolName === "read" && !m.isError ? reads.get(m.toolCallId) : undefined);
+    reads.delete(m.toolCallId);
     duplicate += overlap;
     const repeatedRead = overlap >= 256 && overlap * 8 >= text.length;
     if (repeatedRead) repeatedReads++;
@@ -209,6 +226,7 @@ function tracker(level: number, interval: number, enforceTokens: number) {
   }
   function metrics() {
     const total = input + cached + cacheWrite;
+    const stats = log.metrics();
     return {
       mode: modes[level], model, checkpointTokens: interval, enforceTokens,
       elapsedSeconds: start ? Math.round((end - start) / 1000) : 0,
@@ -218,7 +236,7 @@ function tracker(level: number, interval: number, enforceTokens: number) {
       contextTokens, input, output, cacheRead: cached, cacheWrite,
       firstHypothesisCall, activeHypothesis: Boolean(log.notes().hypothesis),
       cacheHitPercent: total ? Math.round(1000 * cached / total) / 10 : null,
-      ...log.metrics(),
+      ...stats, rejectedCheckpoints, progress: trend.metrics(stats, log.unresolved()),
     };
   }
   function summary() {
@@ -232,6 +250,7 @@ function tracker(level: number, interval: number, enforceTokens: number) {
       stats.pendingReviews.length ? "Needs review: " + stats.pendingReviews.join(", ") : "",
       `Tokens: ${contextTokens} last turn, ${input} input, ${output} output, ${cached} cache read (${stats.cacheHitPercent === null ? "n/a" : stats.cacheHitPercent + "%"}), ~${growth} since checkpoint`,
       `${reminders} reminders (~${reminderTokens} tokens), ${repeatedReads} repeated reads (~${duplicate} repeated tokens)`,
+      ...stats.progress.signals,
       format(recap(log.notes())),
     ].filter(Boolean).join("\n");
   }

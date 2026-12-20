@@ -134,6 +134,8 @@ export function evidence() {
       : "";
     return {
       notes: next, prompt,
+      resolvedHypothesis: reviewed && args.outcome !== "unresolved" &&
+        history[(args.reviewId ?? transitions.length) - 1]?.outcome !== args.outcome,
       changed: reviewed || changes.length > 0,
       commit() {
         if (refining) {
@@ -174,6 +176,7 @@ export function evidence() {
   return {
     prepare, page, pendingReminder,
     explored: () => explored,
+    unresolved: () => history.filter(h => h.outcome === "unresolved").map(h => h.id),
     notes: () => notes,
     metrics: () => ({
       facts: lines(notes.facts).length, excludedCauses: lines(notes.ruledOut).length,

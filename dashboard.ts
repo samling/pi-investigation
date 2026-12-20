@@ -93,6 +93,11 @@ export async function showDashboard(ctx: ExtensionContext, current: () => Tracke
           insufficientEvidence ? warn("Missing evidence  ") + truncateToWidth(clean(insufficientEvidence), Math.max(1, width - 18)) :
           m.firstHypothesisCall !== null ? muted("No active hypothesis") :
           (m.facts ? warn : muted)("No hypothesis recorded"));
+        const p = m.progress;
+        const evidence = p.newEvidence === null ? "No checkpoint" : quantity(p.newEvidence, "new evidence line");
+        const repeated = p.repeatedOutputPercent === null ? "No reads" : p.repeatedOutputPercent + "% repeated";
+        lines.push(muted(`Last ~${count(p.windowTokens)} tokens   /   ${evidence}   /   ${repeated}`));
+        for (const signal of p.signals) lines.push(warn(signal));
         const pending = m.pendingReviews;
         const review = pending.length ? warn("Needs review: " + pending.map(id => "#" + id).join(", ")) : muted("No pending reviews");
         lines.push(pair(review, muted(`${m.unresolvedHypotheses} unresolved`), width));

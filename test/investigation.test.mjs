@@ -838,3 +838,64 @@ test("rejected transitions show a valid next call without committing the rejecte
   assert.doesNotMatch((await hooks.execute({})).content[0].text, /discard|race/);
   assert.equal((await report(hooks)).hypothesisChanges, 1);
 });
+
+test("progress counts distinct evidence and read paths without exporting their text", async () => {
+  const hooks = setup("gated");
+  const entries = [await save(hooks, { objective: "goal" })];
+  function emit(message) {
+    entries.push({ type: "message", message });
+    hooks.message_end({ message });
+  }
+  for (const path of ["secret.ts", "./secret.ts"]) {
+    emit({ role: "assistant", model: "test", usage: { totalTokens: 10, input: 10, output: 0, cacheRead: 0, cacheWrite: 0 },
+      content: [{ type: "toolCall", name: "read", id: path, arguments: { path } }] });
+    emit({ ...read(), toolName: "read", toolCallId: path });
+  }
+  entries.push(await save(hooks, { facts: "a\na\nb", hypothesis: "first" }));
+  entries.push(await save(hooks, { facts: "b", hypothesis: "first refined", hypothesisAction: "refine" }));
+  const stats = await report(hooks);
+  assert.equal(stats.progress.newReadFiles, 1);
+  assert.equal(stats.progress.newEvidence, 2);
+  assert.equal(stats.progress.unresolvedChanges, 0);
+  assert.doesNotMatch(JSON.stringify(stats), /secret|refined/);
+  hooks.session_tree({}, { sessionManager: { getBranch: () => entries } });
+  assert.deepEqual((await report(hooks)).progress, stats.progress);
+});
+
+test("rolling windows expire old evidence and distinguish pending reviews from explicit uncertainty", async () => {
+  const hooks = setup("gated");
+  assert.equal((await report(hooks)).progress.newEvidence, null);
+  await save(hooks, { objective: "why", facts: "a", hypothesis: "one" });
+  toolTurn(hooks, read(["x".repeat(192000)]));
+  const stalled = (await report(hooks)).progress;
+  assert.equal(stalled.windowTokens, 24000);
+  assert.equal(stalled.newEvidence, 0);
+  assert.equal(stalled.tokensSinceResolutionOrExclusion, 48000);
+  assert.equal(stalled.signals.length, 2);
+  for (const hypothesis of ["two", "three", "four"]) await save(hooks, { hypothesis });
+  await save(hooks, { reviewId: 1, outcome: "unresolved", reason: "missing data" });
+  const open = (await report(hooks)).progress;
+  assert.equal(open.unresolvedChanges, 3);
+  assert.equal(open.reviewedUnresolved, 1);
+  assert.ok(open.signals.includes("3+ unresolved changes"));
+  await save(hooks, { reviewId: 1, outcome: "contradicted", reason: "trace" });
+  const reviewed = (await report(hooks)).progress;
+  assert.equal(reviewed.unresolvedChanges, 2);
+  assert.equal(reviewed.resolutionPercent, 33.3);
+  assert.equal(reviewed.tokensSinceResolutionOrExclusion, 0);
+  toolTurn(hooks, read(["x".repeat(96000)]));
+  await save(hooks, { ruledOut: "one" });
+  const closed = (await report(hooks)).progress;
+  assert.equal(closed.newEvidence, 1);
+  assert.equal(closed.evidencePer10k, 0.4);
+  assert.equal(closed.tokensSinceResolutionOrExclusion, 0);
+  assert.equal(closed.unresolvedChanges, 0);
+});
+
+test("repeat signal expires when a large new output displaces repeated reads", async () => {
+  const hooks = setup("checkpoint");
+  for (let i = 0; i < 4; i++) toolTurn(hooks);
+  assert.ok((await report(hooks)).progress.signals.includes("Repeated output above 35%"));
+  toolTurn(hooks, read(["x".repeat(100000)]));
+  assert.deepEqual((await report(hooks)).progress.signals, []);
+});

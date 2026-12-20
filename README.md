@@ -313,6 +313,31 @@ The export command writes this file even when you set `storage` to `off`.
 | `contextTokens` | Total tokens that Pi reported for the latest model response, including output |
 | `cacheHitPercent` | Cache reads as a percentage of input tokens, including cache reads and writes |
 
+### Check for stalled work
+
+The Overview shows activity in the last 24,000 estimated tokens. These indicators do not trigger reminders or block tools.
+A signal can have a valid explanation. For example, a verification can repeat earlier reads.
+Compare the next planned check with the objective before you change direction.
+
+The JSON report includes `rejectedCheckpoints` and a `progress` object.
+
+| Field | Meaning |
+| --- | --- |
+| `windowTokens` | Estimated tokens in the current window |
+| `newEvidence`, `evidencePer10k` | New distinct fact and exclusion lines, and their rate per 10,000 tokens |
+| `newReadFiles` | Paths first seen in successful `read` calls during the window. Shell commands do not count. |
+| `repeatedOutputPercent` | Estimated share of repeated text in `read` and `bash` output in the window |
+| `unresolvedChanges` | Hypotheses archived in the window that still lack a decision. Refinements do not count. |
+| `reviewedUnresolved` | All explicit unresolved reviews. See `pendingReviews` for missing reviews. |
+| `resolutionPercent` | Percentage of all archived hypotheses with a supported or contradicted outcome |
+| `tokensSinceResolutionOrExclusion` | Estimated tokens since the last decision or new exclusion. Before the first decision or exclusion, the count starts at zero at session start. |
+
+A null value indicates missing data or a zero denominator. Evidence counts require a recorded checkpoint.
+The extension estimates partial output at the start of the window in proportion to its length.
+A full window can flag no new evidence or more than 35% repeated output with at least 256 repeated tokens.
+Other signals flag three unresolved changes or 48,000 tokens without a decision or exclusion.
+These counts cannot establish whether the investigation still addresses the objective.
+
 ### Compare saved sessions
 
 Run this command in the extension checkout after you install the dependencies.
@@ -322,7 +347,8 @@ node scripts/report.mjs first.jsonl second.jsonl
 ```
 
 The command reads the last saved branch in each Pi session. It prints one JSON record per file.
-It does not start a model or change the transcripts. The records exclude note text and tool output.
+The status is `finished`, `aborted`, `error` or `incomplete`. A finished response does not establish a correct fix.
+The command does not start a model or change the transcripts. The records exclude note text and tool output.
 Record the mode, storage policy and thresholds separately. Pi does not always save these settings in the transcript.
 If storage was off, Pi cannot restore the checkpoint contents.
 

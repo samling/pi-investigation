@@ -18,7 +18,12 @@ function report(path, parent) {
     throw new Error("Worker does not reference the supplied parent session");
   }
   const session = SessionManager.inMemory(process.cwd(), undefined, entries);
-  return { sessionId: header.id, ...sessionMetrics(session.getBranch()) };
+  const branch = session.getBranch();
+  const last = branch.findLast(entry => entry.type === "message")?.message;
+  const ending = last?.role === "assistant" ? last.stopReason : undefined;
+  const status = ending === "stop" ? "finished" :
+    ending === "aborted" || ending === "error" ? ending : "incomplete";
+  return { sessionId: header.id, status, ...sessionMetrics(branch) };
 }
 
 function groupReport([path, ...children]) {
