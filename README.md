@@ -1,7 +1,7 @@
 # Pi investigation
 
 This Pi extension keeps evidence and open questions available during long debugging sessions.
-It uses the current model without additional inference requests.
+Automatic checkpoints and progress indicators add no model requests. You can request a separate review.
 
 ## Install and start
 
@@ -53,6 +53,21 @@ The bar fills when the agent must update the notes before it can use other tools
 
 Use `/investigation summary` for a text summary.
 Outside the terminal interface, `/investigation` returns the same text summary.
+
+## Request a second opinion
+
+Enter `/investigation review` after you save evidence or a hypothesis.
+This command sends a separate request to the selected model through Pi.
+It sends a recap of the current notes and the original objective if the objective changed.
+It does not send the full conversation or give the reviewer tools.
+
+The reviewer checks the direction of the investigation and suggests a way to test the explanation.
+The reviewer can share the same biases as the main agent. Verify its advice against the code.
+Pi displays the answer to you. The command does not change the notes or send the answer to the agent.
+
+The command requests at most 1,024 output tokens and cancels the request after 60 seconds.
+Pi records the request under `investigation-review`. The main conversation counters exclude this separate request.
+If you change providers, check that you can share the notes with the selected provider before you request a review.
 
 ## Save your defaults
 

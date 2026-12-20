@@ -18,6 +18,7 @@ function setup(mode, tools = {}) {
   else process.env.PI_WORKING_METHOD = mode;
   const hooks = {};
   install({
+    appendUsage(record) { hooks.usage = record; },
     on(name, handler) { hooks[name] = handler; },
     registerCommand(_, command) { hooks.command = command.handler; },
     registerTool(tool) {
@@ -898,4 +899,58 @@ test("repeat signal expires when a large new output displaces repeated reads", a
   assert.ok((await report(hooks)).progress.signals.includes("Repeated output above 35%"));
   toolTurn(hooks, read(["x".repeat(100000)]));
   assert.deepEqual((await report(hooks)).progress.signals, []);
+});
+
+test("review sends bounded notes once without tools, thought text or a checkpoint update", async () => {
+  const hooks = setup("gated");
+  const notifications = [];
+  const model = { provider: "test", id: "reviewer" };
+  let sent, finish;
+  const ctx = {
+    model, ui: { notify: text => notifications.push(text) },
+    modelRegistry: { streamSimple(actual, context, options) {
+      sent = { actual, context, options };
+      return { result: () => new Promise(resolve => { finish = resolve; }) };
+    } },
+  };
+  await hooks.command("review", ctx);
+  assert.equal(sent, undefined);
+  await save(hooks, { objective: "initial" });
+  await save(hooks, { objective: "later", facts: "x".repeat(1900), hypothesis: "cause" });
+  toolTurn(hooks, read(["private output"]));
+  const before = await report(hooks);
+  const running = hooks.command("review", ctx);
+  assert.equal(sent.actual, model);
+  assert.equal(sent.options.maxRetries, 0);
+  assert.equal(sent.options.maxTokens, 1024);
+  assert.equal(sent.context.tools, undefined);
+  assert.equal(sent.context.messages.length, 1);
+  const payload = JSON.parse(sent.context.messages[0].content);
+  assert.equal(payload.original, "initial");
+  assert.equal(payload.notes.objective, "later");
+  assert.ok(payload.notes.facts.length < 1800);
+  assert.doesNotMatch(JSON.stringify(sent.context), /private output/);
+  await hooks.command("review", ctx);
+  assert.match(notifications.at(-1), /already in progress/);
+  finish({ content: [{ type: "thinking", thinking: "private" }, { type: "text", text: "\x1b[31mCheck ordering" }],
+    stopReason: "stop", usage: { output: 7 } });
+  await running;
+  assert.match(notifications.at(-1), /Check ordering/);
+  assert.doesNotMatch(notifications.at(-1), /private|\x1b/);
+  assert.deepEqual(hooks.usage, { kind: "investigation-review", provider: "test", model: "reviewer", usage: { output: 7 } });
+  assert.deepEqual(await report(hooks), before);
+});
+
+test("review suppresses provider details and releases the command after failure", async () => {
+  const hooks = setup("checkpoint");
+  await save(hooks, { objective: "why", hypothesis: "race" });
+  const messages = [];
+  const ctx = { model: {}, ui: { notify: text => messages.push(text) },
+    modelRegistry: { streamSimple() { throw new Error("private provider details"); } } };
+  for (let i = 0; i < 2; i++) await hooks.command("review", ctx);
+  assert.equal(messages.length, 2);
+  for (const message of messages) {
+    assert.match(message, /Review failed/);
+    assert.doesNotMatch(message, /private/);
+  }
 });

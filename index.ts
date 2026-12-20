@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { showDashboard, type Activity } from "./dashboard.ts";
 import { evidence, format, recap, type Notes, type Update } from "./evidence.ts";
 import { estimateTokens, getAgentDir, type ExtensionAPI, type ExtensionContext, type MessageEndEvent, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { review } from "./review.ts";
 import { progress } from "./progress.ts";
 import { repository } from "./repository.ts";
 import { Type } from "typebox";
@@ -393,14 +394,25 @@ export function installInvestigation(pi: ExtensionAPI) {
     const reason = state.blockReason();
     if (reason) return { block: true, reason };
   });
+  let reviewing = false;
   pi.registerCommand("investigation", {
-    description: "View live checkpoints, tool activity and notes. Options: summary, history [page], export.",
+    description: "View live checkpoints, tool activity and notes. Options: summary, history [page], export, review (one model request).",
     handler: async (args, ctx) => {
       const storage = store ? "repo" : policy === "off" ? "off" : "session";
       if (!args.trim() && ctx.mode === "tui") {
         return showDashboard(ctx, () => state, storage, render => { refresh = render; });
       }
       if (!args.trim() || args.trim() === "summary") return ctx.ui.notify(storage + " | " + state.summary(), "info");
+      if (args.trim() === "review") {
+        if (reviewing) return ctx.ui.notify("A review is already in progress.", "warning");
+        reviewing = true;
+        try {
+          await review(pi, ctx, state.log.notes(), state.activity.find(event => event.notes?.objective)?.notes?.objective);
+        } finally {
+          reviewing = false;
+        }
+        return;
+      }
       const history = /^history(?:\s+(\d+))?$/.exec(args.trim());
       if (history) {
         try {
@@ -409,7 +421,7 @@ export function installInvestigation(pi: ExtensionAPI) {
           return ctx.ui.notify(String(error), "warning");
         }
       }
-      if (args.trim() !== "export") return ctx.ui.notify("Use /investigation [summary|history [page]|export].", "warning");
+      if (args.trim() !== "export") return ctx.ui.notify("Use /investigation [summary|history [page]|export|review].", "warning");
       const dir = join(getAgentDir(), "investigation-exports");
       const path = join(dir, randomUUID() + ".json");
       const report = { version: 1, storage, sessionId: ctx.sessionManager.getSessionId(), ...state.metrics() };
