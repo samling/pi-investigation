@@ -38,6 +38,8 @@ export function recap(notes: Notes) {
   return result;
 }
 
+const resolveHint = 'Use {"hypothesisAction":"resolve","outcome":"supported","reason":"file:line evidence"} or use "contradicted".';
+
 export function evidence() {
   let notes: Notes = {};
   let history: Transition[] = [];
@@ -68,14 +70,16 @@ export function evidence() {
     const previous = notes.hypothesis;
     const action = args.hypothesisAction;
     const resolving = action === "resolve";
-    if (action && !previous) throw new Error("Set an initial hypothesis without hypothesisAction.");
+    const initialHint = 'Set an initial hypothesis without hypothesisAction, outcome or reason. Use ' +
+      JSON.stringify({ ...(!notes.objective && { objective: "expected vs actual" }), hypothesis: "suspected cause", next: "test" }) + ".";
+    if (action && !previous) throw new Error(initialHint);
     if (action && args.reviewId !== undefined) throw new Error("Review older hypotheses separately.");
     if (resolving) {
       if (args.hypothesis !== undefined || args.insufficientEvidence !== undefined) {
-        throw new Error("Omit hypothesis and insufficientEvidence when resolving. Use replace for another explanation.");
+        throw new Error("Omit hypothesis and insufficientEvidence when resolving. " + resolveHint);
       }
       if (!["supported", "contradicted"].includes(args.outcome ?? "") || !args.reason?.trim()) {
-        throw new Error("To resolve, give a supported or contradicted outcome and a reason.");
+        throw new Error("To resolve, give a supported or contradicted outcome and a reason. " + resolveHint);
       }
       delete next.hypothesis;
       if (args.next === undefined) delete next.next;
@@ -103,7 +107,10 @@ export function evidence() {
     if (args.outcome) {
       const id = args.reviewId ?? (closing ? transitions.length : 0);
       const entry = transitions[id - 1];
-      if (!entry) throw new Error("Specify a valid reviewId or replace the active hypothesis.");
+      if (!entry) {
+        const archive = history.length ? "Read historyPage 1 for archived reviewId values. " : "No archived hypotheses. ";
+        throw new Error(archive + (previous ? "For the active hypothesis, omit reviewId. " + resolveHint : initialHint));
+      }
       const reason = args.reason?.trim();
       if (!reason) throw new Error("Include a reason for the outcome.");
       reviewed = entry.outcome !== args.outcome || entry.reason !== reason;

@@ -769,6 +769,7 @@ test("summary stays available outside the TUI and on explicit request", async ()
 });
 
 const settingsPath = join(agent, "investigation.json");
+test.afterEach(() => rmSync(settingsPath, { force: true }));
 
 test("gated mode honors the configured enforcement threshold", () => {
   writeFileSync(settingsPath, '{"mode":"gated","checkpointTokens":10,"enforceTokens":40}');
@@ -820,4 +821,20 @@ test("invalid settings report the file or field", () => {
     writeFileSync(settingsPath, raw);
     assert.throws(() => setup(), pattern);
   }
+});
+
+test("rejected transitions show a valid next call without committing the rejected update", async () => {
+  const hooks = setup("strict");
+  const close = { hypothesisAction: "resolve", outcome: "supported", reason: "trace:1" };
+  await assert.rejects(hooks.execute(close), /"objective":.*"hypothesis":.*"next":/);
+  await save(hooks, { objective: "why" });
+  await assert.rejects(hooks.execute({ ...close, facts: "discard" }), /without hypothesisAction.*"hypothesis":.*"next":/);
+  await save(hooks, { hypothesis: "race", next: "trace" });
+  for (const update of [{ ...close, hypothesis: "race" }, { outcome: "supported", reason: "trace" },
+    { reviewId: 1, outcome: "supported", reason: "trace" }]) {
+    await assert.rejects(hooks.execute(update), /"hypothesisAction":"resolve".*"outcome".*"reason"/);
+  }
+  await save(hooks, close);
+  assert.doesNotMatch((await hooks.execute({})).content[0].text, /discard|race/);
+  assert.equal((await report(hooks)).hypothesisChanges, 1);
 });
