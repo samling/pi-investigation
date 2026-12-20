@@ -61,7 +61,7 @@ This command sends a separate request to the selected model through Pi.
 It sends a recap of the current notes and the original objective if the objective changed.
 It does not send the full conversation or give the reviewer tools.
 
-The reviewer checks the direction of the investigation and suggests a way to test the explanation.
+The reviewer checks the direction of the investigation and suggests a static code check to test the explanation.
 The reviewer can share the same biases as the main agent. Verify its advice against the code.
 Pi displays the answer to you. The command does not change the notes or send the answer to the agent.
 

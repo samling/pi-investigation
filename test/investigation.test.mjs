@@ -924,6 +924,7 @@ test("review sends bounded notes once without tools, thought text or a checkpoin
   assert.equal(sent.options.maxRetries, 0);
   assert.equal(sent.options.maxTokens, 1024);
   assert.equal(sent.context.tools, undefined);
+  assert.match(sent.context.systemPrompt, /static code check/);
   assert.equal(sent.context.messages.length, 1);
   const payload = JSON.parse(sent.context.messages[0].content);
   assert.equal(payload.original, "initial");
