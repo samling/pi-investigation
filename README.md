@@ -379,6 +379,9 @@ The export command writes this file even when you set `storage` to `off`.
 
 | Counter | Meaning |
 | --- | --- |
+| `referenceWarnings` | Source references that need verification |
+| `stallPrompts` | Reminders to check for contrary evidence. The reminder totals include these prompts. |
+| `automaticReviews` | Reviewer answers that Pi delivered to the agent |
 | `voluntary` | Checkpoints without a block since the previous checkpoint |
 | `enforced` | Checkpoints after one or more blocks since the previous checkpoint |
 | `blockedCalls` | Individual calls that the extension blocked |

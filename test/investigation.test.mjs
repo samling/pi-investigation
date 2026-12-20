@@ -1186,6 +1186,8 @@ test("source checks warn about ranges and identifiers without rejecting facts", 
   const result = await hooks.execute({ objective: "check", facts });
   assert.equal(result.details.checkpoint.facts, facts);
   assert.equal(result.details.warnings.length, 3);
+  hooks.message_end({ message: { role: "toolResult", toolName: "investigation", ...result } });
+  assert.equal((await report(hooks)).referenceWarnings, 3);
   assert.match(result.content[0].text, /does not contain read_value/);
   assert.match(result.content[0].text, /invalid range/);
   assert.match(result.content[0].text, /could not be checked/);
@@ -1256,9 +1258,13 @@ test("automatic review is optional, bounded, recorded and delivered once per sta
   assert.match(first.content, /Test ordering/);
   assert.doesNotMatch(first.content, /SECRET/);
   assert.equal(hooks.usage.kind, "investigation-review");
+  assert.equal((await report(hooks)).automaticReviews, 1);
   const branch = [entry, { type: "message", message: longRead() }, first];
   hooks.session_tree({}, { sessionManager: { getBranch: () => branch } });
   await finish(hooks, ctx);
+  const replay = await report(hooks);
+  assert.equal(replay.stallPrompts, 1);
+  assert.equal(replay.automaticReviews, 1);
   assert.equal(requests, 1);
   await save(hooks, { ruledOut: "mask" });
   await finish(hooks, ctx);

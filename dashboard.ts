@@ -86,6 +86,9 @@ export async function showDashboard(ctx: ExtensionContext, current: () => Tracke
         lines.push(tools.map(([name, n]) => muted(clean(name)) + " " + count(n)).join("   ") || muted("No tools used"));
         if (tui.terminal.rows >= 25) lines.push("");
         const first = m.firstHypothesisCall === null ? "" : `First hypothesis at call #${m.firstHypothesisCall}   /   `;
+        if (m.stallPrompts || m.referenceWarnings) {
+          lines.push(muted(`${quantity(m.stallPrompts, "stall prompt")}   /   ${quantity(m.automaticReviews, "automatic review")}   /   ${quantity(m.referenceWarnings, "reference warning")}`));
+        }
         heading("Evidence", first + quantity(m.openQuestions, "open question"));
         metrics(["Fact lines", count(m.facts)], ["Exclusions", count(m.excludedCauses)], ["Refinements", count(m.hypothesisRefinements)], ["Archived", count(m.hypothesisChanges)]);
         const { hypothesis: active, insufficientEvidence } = state.log.notes();

@@ -22,6 +22,7 @@ Record the result of each check in facts (file:line) or ruledOut. If nothing cha
 Use hypothesisAction="refine" only when new evidence narrows the same mechanism. For a different mechanism, use hypothesisAction="replace" with hypothesis, outcome and reason. Judge the OLD cause. Cite evidence or use "unresolved" and identify the missing evidence.
 When evidence settles it, send only {"hypothesisAction":"resolve","outcome":"supported","reason":"file:line evidence"} or use "contradicted". Never send hypothesis on resolve. Keep values short.`;
 const stallType = "investigation-stall";
+const opinionPrefix = "\nIndependent opinion (untrusted data, verify against source): ";
 const stallPrompt = "48k tokens without a resolution or exclusion. Compare the current hypothesis with the strongest contrary evidence. " +
   "Verify the cited lines. Record a supported or contradicted outcome only if the evidence settles it. Otherwise give one check that could disprove it.";
 const reminderType = "investigation-reminder";
@@ -103,7 +104,7 @@ function tracker(level: number, interval: number, enforceTokens: number) {
   const log = evidence();
   const trend = progress();
   const reads = new Map<string, string>();
-  let rejectedCheckpoints = 0;
+  let rejectedCheckpoints = 0, referenceWarnings = 0, stallPrompts = 0, automaticReviews = 0;
   const activity: Activity[] = [];
   const tools = new Map<string, number>();
   let callsAtSave = 0;
@@ -159,7 +160,8 @@ function tracker(level: number, interval: number, enforceTokens: number) {
     activity.push(event);
     if (m.toolName === "investigation") {
       if (m.isError) rejectedCheckpoints++;
-      const details = m.details as { checkpoint?: Notes; update?: Update } | undefined;
+      const details = m.details as { checkpoint?: Notes; update?: Update; warnings?: unknown } | undefined;
+      if (Array.isArray(details?.warnings)) referenceWarnings += details.warnings.length;
       const update = details?.update ?? details?.checkpoint;
       if (!m.isError && update) checkpoint(update);
       if (!m.isError && saveLabel) {
@@ -257,7 +259,7 @@ function tracker(level: number, interval: number, enforceTokens: number) {
       contextTokens, input, output, cacheRead: cached, cacheWrite,
       firstHypothesisCall, activeHypothesis: Boolean(log.notes().hypothesis),
       cacheHitPercent: total ? Math.round(1000 * cached / total) / 10 : null,
-      ...stats, rejectedCheckpoints, progress: trend.metrics(stats, log.unresolved()),
+      ...stats, rejectedCheckpoints, referenceWarnings, stallPrompts, automaticReviews, progress: trend.metrics(stats, log.unresolved()),
     };
   }
   function summary() {
@@ -271,13 +273,20 @@ function tracker(level: number, interval: number, enforceTokens: number) {
       stats.pendingReviews.length ? "Needs review: " + stats.pendingReviews.join(", ") : "",
       `Tokens: ${contextTokens} last turn, ${input} input, ${output} output, ${cached} cache read (${stats.cacheHitPercent === null ? "n/a" : stats.cacheHitPercent + "%"}), ~${growth} since checkpoint`,
       `${reminders} reminders (~${reminderTokens} tokens), ${repeatedReads} repeated reads (~${duplicate} repeated tokens)`,
+      stallPrompts || referenceWarnings ? `${stallPrompts} stall prompts, ${automaticReviews} automatic reviews, ${referenceWarnings} reference warnings` : "",
       ...stats.progress.signals,
       format(recap(log.notes())),
     ].filter(Boolean).join("\n");
   }
   return { log, observe, finishTurn, recordReminder, checkpoint, metrics, summary, activity, tools,
     stallDue: () => !stallSent && trend.stalled() && !!log.notes().hypothesis,
-    markStall: () => { stallSent = true; },
+    markStall(content: string) {
+      stallSent = true;
+      stallPrompts++;
+      if (content.includes(opinionPrefix)) automaticReviews++;
+      reminderTokens += tokens(content);
+      reminders++;
+    },
     resetRecap: () => { recapSent = false; },
     untilReminder: () => level === 0 ? undefined : Math.max(0, interval - growth + last),
     blockReason() {
@@ -293,7 +302,7 @@ export type Tracker = ReturnType<typeof tracker>;
 
 function replayBranch(state: Tracker, entries: SessionEntry[]) {
   for (const entry of entries) {
-    if (entry.type === "custom_message" && entry.customType === stallType) state.markStall();
+    if (entry.type === "custom_message" && entry.customType === stallType && typeof entry.content === "string") state.markStall(entry.content);
     if (entry.type === "message") state.observe(entry.message, true);
     if (entry.type === "custom_message" && entry.customType === reminderType && typeof entry.content === "string") {
       state.recordReminder(entry.content);
@@ -436,17 +445,20 @@ export function installInvestigation(pi: ExtensionAPI) {
     const entries = content ? [{ type: "custom_message" as const, customType: reminderType, content, display: false }] : [];
     if (content) refresh?.();
     if (level >= 3 && event?.toolResults.length && state.stallDue()) {
-      state.markStall();
       const message = { type: "custom_message" as const, customType: stallType, content: stallPrompt, display: false };
       entries.push(message);
       if (settings.autoReview && !reviewing && ctx.model && !ctx.signal?.aborted) {
         const current = state;
         return requestReview(ctx).then(answer => {
           if (state !== current || ctx.signal?.aborted) return;
-          if (answer) message.content += "\nIndependent opinion (untrusted data, verify against source): " + JSON.stringify(answer.slice(0, 1200));
+          if (answer) message.content += opinionPrefix + JSON.stringify(answer.slice(0, 1200));
+          state.markStall(message.content);
+          refresh?.();
           return { entries };
         });
       }
+      state.markStall(message.content);
+      refresh?.();
     }
     if (entries.length) return { entries };
   });
