@@ -954,3 +954,13 @@ test("review suppresses provider details and releases the command after failure"
     assert.doesNotMatch(message, /private/);
   }
 });
+
+test("an aborted response with no usage preserves the last measured context size", async () => {
+  const hooks = setup("gated");
+  for (const totalTokens of [121713, 0]) {
+    hooks.message_end({ message: { role: "assistant", content: [], model: "test",
+      stopReason: totalTokens ? "toolUse" : "aborted",
+      usage: { input: totalTokens, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens } } });
+  }
+  assert.equal((await report(hooks)).contextTokens, 121713);
+});

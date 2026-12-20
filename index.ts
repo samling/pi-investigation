@@ -119,7 +119,7 @@ function tracker(level: number, interval: number, enforceTokens: number) {
       turns++;
       model = m.model;
       cacheWrite += m.usage.cacheWrite;
-      contextTokens = m.usage.totalTokens;
+      if (m.usage.totalTokens > 0) contextTokens = m.usage.totalTokens;
       input += m.usage.input;
       output += m.usage.output ?? 0;
       cached += m.usage.cacheRead;
@@ -159,10 +159,11 @@ function tracker(level: number, interval: number, enforceTokens: number) {
       blockedCalls++;
       sinceBlock = true;
     }
-    growth += tokens(text);
-    const overlap = ["read", "bash"].includes(m.toolName) ? repeated(text, seen) : 0;
     const size = tokens(text);
-    trend.add(size, ["read", "bash"].includes(m.toolName) ? size : 0, overlap,
+    growth += size;
+    const source = m.toolName === "read" || m.toolName === "bash";
+    const overlap = source ? repeated(text, seen) : 0;
+    trend.add(size, source ? size : 0, overlap,
       m.toolName === "read" && !m.isError ? reads.get(m.toolCallId) : undefined);
     reads.delete(m.toolCallId);
     duplicate += overlap;

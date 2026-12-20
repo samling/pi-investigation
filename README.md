@@ -325,7 +325,7 @@ The export command writes this file even when you set `storage` to `off`.
 | `unresolvedHypotheses` | Hypotheses that need a review or have an explicit unresolved outcome |
 | `estimatedReminderTokens` | Estimated tokens in reminders |
 | `output` | Total output tokens in recorded model responses |
-| `contextTokens` | Total tokens that Pi reported for the latest model response, including output |
+| `contextTokens` | Last nonzero token count reported by Pi, including output |
 | `cacheHitPercent` | Cache reads as a percentage of input tokens, including cache reads and writes |
 
 ### Check for stalled work
