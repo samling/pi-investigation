@@ -56,6 +56,13 @@ The bar fills when the agent must update the notes before it can use other tools
 Use `/investigation summary` for a text summary.
 Outside the terminal interface, `/investigation` returns the same text summary.
 
+## Check a stalled investigation
+
+In `investigate`, `gated` and `strict` modes, Pi checks for 48,000 estimated tokens without a hypothesis decision or a new exclusion.
+If a hypothesis is active, Pi asks the agent once to compare it with contrary evidence.
+A decision or a new exclusion starts a new interval. A refinement alone does not restart the interval.
+The reminder cannot decide whether a claim is true.
+
 ## Request a second opinion
 
 Enter `/investigation review` after you save evidence or a hypothesis.

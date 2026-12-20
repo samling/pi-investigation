@@ -21,6 +21,9 @@ Keep the active cause until you test it. Put competing causes in questions. Use 
 Record the result of each check in facts (file:line) or ruledOut. If nothing changed, keep the cause and update only next.
 Use hypothesisAction="refine" only when new evidence narrows the same mechanism. For a different mechanism, use hypothesisAction="replace" with hypothesis, outcome and reason. Judge the OLD cause. Cite evidence or use "unresolved" and identify the missing evidence.
 When evidence settles it, send only {"hypothesisAction":"resolve","outcome":"supported","reason":"file:line evidence"} or use "contradicted". Never send hypothesis on resolve. Keep values short.`;
+const stallType = "investigation-stall";
+const stallPrompt = "48k tokens without a resolution or exclusion. Compare the current hypothesis with the strongest contrary evidence. " +
+  "Verify the cited lines. Record a supported or contradicted outcome only if the evidence settles it. Otherwise give one check that could disprove it.";
 const reminderType = "investigation-reminder";
 const marker = "\n[Investigation] ";
 const blockedReason = "Update investigation with current evidence and next check before continuing.";
@@ -112,12 +115,13 @@ function tracker(level: number, interval: number, enforceTokens: number) {
   let repeatedReads = 0, reminderTokens = 0, cacheWrite = 0, contextTokens = 0;
   let model = "", saveLabel = "";
   let repeat = false, pendingTool = false;
-  let recapSent = false;
+  let recapSent = false, stallSent = false;
   function checkpoint(update: Update) {
     const change = log.prepare(update);
     if (!change.changed) return;
     change.commit();
     trend.save(log.metrics(), change.resolvedHypothesis);
+    if (!trend.stalled()) stallSent = false;
     growth = last = 0;
     repeat = pendingTool = false;
     recapSent = false;
@@ -272,6 +276,8 @@ function tracker(level: number, interval: number, enforceTokens: number) {
     ].filter(Boolean).join("\n");
   }
   return { log, observe, finishTurn, recordReminder, checkpoint, metrics, summary, activity, tools,
+    stallDue: () => !stallSent && trend.stalled() && !!log.notes().hypothesis,
+    markStall: () => { stallSent = true; },
     resetRecap: () => { recapSent = false; },
     untilReminder: () => level === 0 ? undefined : Math.max(0, interval - growth + last),
     blockReason() {
@@ -287,6 +293,7 @@ export type Tracker = ReturnType<typeof tracker>;
 
 function replayBranch(state: Tracker, entries: SessionEntry[]) {
   for (const entry of entries) {
+    if (entry.type === "custom_message" && entry.customType === stallType) state.markStall();
     if (entry.type === "message") state.observe(entry.message, true);
     if (entry.type === "custom_message" && entry.customType === reminderType && typeof entry.content === "string") {
       state.recordReminder(entry.content);
@@ -414,11 +421,15 @@ export function installInvestigation(pi: ExtensionAPI) {
       }
     }
   });
-  if (level >= 1) pi.on("turn_end", () => {
+  if (level >= 1) pi.on("turn_end", (event, ctx) => {
     const content = state.finishTurn();
-    if (!content) return;
-    refresh?.();
-    return { entries: [{ type: "custom_message", customType: reminderType, content, display: false }] };
+    const entries = content ? [{ type: "custom_message" as const, customType: reminderType, content, display: false }] : [];
+    if (content) refresh?.();
+    if (level >= 3 && event?.toolResults.length && state.stallDue()) {
+      state.markStall();
+      entries.push({ type: "custom_message", customType: stallType, content: stallPrompt, display: false });
+    }
+    if (entries.length) return { entries };
   });
   if (gated) pi.on("tool_call", event => {
     if (event.toolName === "investigation") return;

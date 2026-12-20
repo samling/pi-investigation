@@ -3,6 +3,7 @@ import type { evidence } from "./evidence.ts";
 
 type Evidence = ReturnType<ReturnType<typeof evidence>["metrics"]>;
 type Sample = { end: number; size: number; output: number; overlap: number; evidence: number; file: number; archived: number };
+export const stallTokens = 48_000;
 const windowSize = 24_000;
 const percent = (part: number, total: number) => total ? Math.round(part * 1000 / total) / 10 : null;
 
@@ -51,7 +52,7 @@ export function progress() {
     if (size === windowSize && overlap >= 256 && overlap > 0.35 * output) signals.push("Repeated output above 35%");
     if (recorded && size === windowSize && !evidence) signals.push("No new facts or exclusions");
     if (unresolvedChanges >= 3) signals.push("3+ unresolved changes");
-    if (gap !== null && gap >= 48_000) signals.push("48k+ tokens without resolution or exclusion");
+    if (gap !== null && gap >= stallTokens) signals.push("48k+ tokens without resolution or exclusion");
     return {
       windowTokens: size, repeatedOutputPercent: repeated, newReadFiles: newFiles,
       newEvidence: recorded ? evidence : null,
@@ -61,5 +62,5 @@ export function progress() {
       resolutionPercent: percent(archived - stats.unresolvedHypotheses, archived), signals,
     };
   }
-  return { add, save, metrics };
+  return { add, save, metrics, stalled: () => recorded && total - lastResolution >= stallTokens };
 }

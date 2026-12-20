@@ -1199,3 +1199,34 @@ test("reference checks skip traversal and refuse symlink targets", async () => {
   symlinkSync(join(temp, "private.ts"), join(cwd, "link.ts"));
   assert.deepEqual(await checkReferences(cwd, "../private.ts:80\n/etc/hosts.txt:99\nlink.ts:2"), ["link.ts:2 could not be checked"]);
 });
+
+const longRead = () => read(["x".repeat(192004)]);
+function finish(hooks, ctx = {}) {
+  const message = longRead();
+  hooks.message_end({ message });
+  return hooks.turn_end({ toolResults: [message] }, ctx);
+}
+const stall = result => result?.entries.find(e => e.customType === "investigation-stall");
+
+test("stale hypothesis feedback fires once until an exclusion and survives replay", async () => {
+  const hooks = setup("investigate");
+  const entry = await save(hooks, { objective: "bug", hypothesis: "cache", facts: "file.c:1" });
+  assert.equal(stall(hooks.turn_end({ toolResults: [entry.message] })), undefined);
+  const first = stall(finish(hooks));
+  assert.match(first.content, /contrary evidence/);
+  assert.equal(stall(finish(hooks)), undefined);
+  const branch = [entry, { type: "message", message: longRead() }, first];
+  hooks.session_tree({}, { sessionManager: { getBranch: () => branch } });
+  assert.equal(stall(finish(hooks)), undefined);
+  await save(hooks, { ruledOut: "Ordering is correct." });
+  assert.equal(stall(hooks.turn_end({ toolResults: [entry.message] })), undefined);
+  assert.ok(stall(finish(hooks)));
+});
+
+test("short tasks, passive modes and missing hypotheses skip stale feedback", async () => {
+  for (const mode of ["nudge", "recap", "investigate"]) {
+    const hooks = setup(mode);
+    await save(hooks, { objective: "bug", hypothesis: mode === "investigate" ? undefined : "cache" });
+    assert.equal(stall(finish(hooks)), undefined);
+  }
+});
