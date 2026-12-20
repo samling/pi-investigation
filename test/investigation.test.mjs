@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,11 +16,10 @@ test.beforeEach(() => {
 process.on("exit", () => rmSync(temp, { recursive: true, force: true }));
 const { default: install } = await import("../index.ts");
 
-function setup(mode, tools = {}) {
+function setup(mode, tools = {}, ctx = {}) {
   if (mode === undefined) delete process.env.PI_WORKING_METHOD;
   else process.env.PI_WORKING_METHOD = mode;
   const hooks = {};
-  const ctx = {};
   install({
     appendUsage(record) { hooks.usage = record; },
     on(name, handler) { hooks[name] = handler; },
@@ -1174,4 +1173,29 @@ test("review compares only the preceding revision of the active cause on this br
   await save(hooks, { hypothesisAction: "replace", hypothesis: "other", outcome: "contradicted", reason: "trace" });
   await hooks.command("review", ctx);
   assert.equal(sent[2].previousRevision, undefined);
+});
+
+test("source checks warn about ranges and identifiers without rejecting facts", async () => {
+  const cwd = mkdtempSync(join(temp, "sources-"));
+  writeFileSync(join(cwd, "sample.c"), "void read_value() {}\nint count;\n");
+  const facts = "sample.c:2 read_value uses count\nsample.c:1-3 range\nmissing.c:1 path";
+  const normal = setup("gated", {}, { cwd });
+  assert.equal((await normal.execute({ objective: "check", facts })).details.warnings, undefined);
+  writeFileSync(settingsPath, '{"checkReferences":true}');
+  const hooks = setup("gated", {}, { cwd });
+  const result = await hooks.execute({ objective: "check", facts });
+  assert.equal(result.details.checkpoint.facts, facts);
+  assert.equal(result.details.warnings.length, 3);
+  assert.match(result.content[0].text, /does not contain read_value/);
+  assert.match(result.content[0].text, /invalid range/);
+  assert.match(result.content[0].text, /could not be checked/);
+  assert.equal((await hooks.execute({ objective: "check", facts: "sample.c:1-2 read_value" })).details.warnings, undefined);
+});
+
+test("reference checks skip traversal and refuse symlink targets", async () => {
+  const { checkReferences } = await import("../references.ts");
+  const cwd = mkdtempSync(join(temp, "paths-"));
+  writeFileSync(join(temp, "private.ts"), "private");
+  symlinkSync(join(temp, "private.ts"), join(cwd, "link.ts"));
+  assert.deepEqual(await checkReferences(cwd, "../private.ts:80\n/etc/hosts.txt:99\nlink.ts:2"), ["link.ts:2 could not be checked"]);
 });

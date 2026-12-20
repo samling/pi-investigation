@@ -7,7 +7,7 @@ export function requiresCheckpoint(mode: string) {
   return mode === "gated" || mode === "strict";
 }
 
-const defaults = { mode: "off", storage: "repo", deepseekGuide: false, checkpointTokens: 8000, enforceTokens: 24000 };
+const defaults = { mode: "off", storage: "repo", deepseekGuide: false, checkReferences: false, checkpointTokens: 8000, enforceTokens: 24000 };
 
 function readSettings(path: string) {
   let raw: string;
@@ -46,6 +46,14 @@ export function loadSettings(agentDir: string, env = process.env) {
     throw new Error("Set PI_INVESTIGATION_DEEPSEEK_GUIDE to 1 or 0.");
   }
   const deepseekGuide = guide === undefined ? settings.deepseekGuide : guide === "1";
+  function flag(key: "checkReferences", name: string) {
+    if (typeof settings[key] !== "boolean") throw new Error(`Expected a boolean for ${key} in ${path}`);
+    const value = env[name];
+    if (value === undefined) return settings[key];
+    if (value !== "1" && value !== "0") throw new Error(`Set ${name} to 1 or 0.`);
+    return value === "1";
+  }
+  const checkReferences = flag("checkReferences", "PI_INVESTIGATION_CHECK_REFERENCES");
   const storage = env.PI_INVESTIGATION_STORAGE ?? settings.storage;
   if (!["repo", "session", "off"].includes(storage)) {
     throw new Error(env.PI_INVESTIGATION_STORAGE === undefined ? `Invalid storage in ${path}` : "Invalid PI_INVESTIGATION_STORAGE");
@@ -55,5 +63,5 @@ export function loadSettings(agentDir: string, env = process.env) {
       throw new Error(`Expected a positive integer for ${key} in ${path}`);
     }
   }
-  return { ...settings, mode, storage, deepseekGuide };
+  return { ...settings, mode, storage, deepseekGuide, checkReferences };
 }

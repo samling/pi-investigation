@@ -93,9 +93,20 @@ Each environment variable overrides only its corresponding setting.
 | --- | --- | --- |
 | `mode` | `off` | `PI_WORKING_METHOD` |
 | `storage` | `repo` | `PI_INVESTIGATION_STORAGE` |
+| `checkReferences` | `false` | `PI_INVESTIGATION_CHECK_REFERENCES` (1 or 0) |
 | `deepseekGuide` | `false` | `PI_INVESTIGATION_DEEPSEEK_GUIDE` (1 or 0) |
 | `checkpointTokens` | 8,000 | File only |
 | `enforceTokens` | 24,000 | File only |
+
+### Check source references
+
+Set `"checkReferences": true` to check relative `file:line` and `file:start-end` references in new facts.
+The extension reads up to six local files per update. It skips hidden paths and refuses symlinks and files larger than 1 MiB.
+For a line with one reference, it also looks for the first snake_case identifier after the reference in the cited lines.
+A warning can indicate an abbreviated path or an indirect reference. Check the source before you rely on the claim.
+The tool returns up to three warnings and saves the checkpoint. A matching reference cannot establish that a claim is true.
+
+### DeepSeek guidance
 
 Set `"deepseekGuide": true` to add checkpoint instructions for DeepSeek V4.1 Flash.
 The model ID must start with `deepseek-v4.1-flash` after any provider prefix. A suffix can start with a hyphen.

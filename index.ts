@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { showDashboard, type Activity } from "./dashboard.ts";
 import { evidence, format, recap, type Notes, type Update } from "./evidence.ts";
 import { estimateTokens, getAgentDir, type ExtensionAPI, type ExtensionContext, type MessageEndEvent, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { checkReferences } from "./references.ts";
 import { review } from "./review.ts";
 import { progress } from "./progress.ts";
 import { repository } from "./repository.ts";
@@ -387,11 +388,14 @@ export function installInvestigation(pi: ExtensionAPI) {
       const { notes, changed, prompt } = state.log.prepare(update, { strict: settings.mode === "strict", requireReview });
       if (changed && !notes.objective) throw new Error("Include the objective.");
       const snapshot = recap(notes);
-      const status = "Checkpoint saved." + prompt;
+      const warnings = changed && settings.checkReferences && update.facts
+        ? await checkReferences(ctx.cwd, update.facts) : [];
+      const caution = warnings.length ? " Verify these references before relying on them. " + warnings.join(". ") : "";
+      const status = "Checkpoint saved." + prompt + caution;
       if (changed && policy === "off") state.checkpoint(update);
       return {
         content: [{ type: "text", text: (changed ? status : format(snapshot) || "No checkpoint yet.") + feedback }],
-        details: changed && policy !== "off" ? { checkpoint: snapshot, update } : {},
+        details: changed && policy !== "off" ? { checkpoint: snapshot, update, ...(warnings.length ? { warnings } : {}) } : {},
       };
     },
   });
