@@ -47,7 +47,7 @@ export function evidence() {
   let refinements = 0;
   let explored = false;
 
-  function prepare(args: Update, strict = false) {
+  function prepare(args: Update, { strict = false, requireReview = false } = {}) {
     const next = { ...notes };
     for (const key of fields) {
       const value = args[key]?.trim();
@@ -93,12 +93,18 @@ export function evidence() {
     const changed = previous && previous !== next.hypothesis;
     const refining = changed && action === "refine";
     const closing = changed && !refining;
-    if (closing && strict) {
-      if (args.reviewId !== undefined && args.reviewId !== history.length + 1) {
+    if (closing && (strict || requireReview)) {
+      if (requireReview && next.hypothesis && !action) {
+        throw new Error('No changes saved. For the same cause, retry with hypothesisAction="refine". ' +
+          'For a new cause, use hypothesisAction="replace" with outcome and reason for the old cause. ' +
+          'If the alternative is untested, omit hypothesis and add it to questions.');
+      }
+      if (args.reviewId !== undefined && (requireReview || args.reviewId !== history.length + 1)) {
         throw new Error("Review older hypotheses separately. Omit reviewId when replacing the current hypothesis.");
       }
       if (!args.outcome || !args.reason?.trim()) {
-        throw new Error("No changes saved. Retry with an outcome and reason for the previous hypothesis. Use supported, contradicted or unresolved.");
+        throw new Error("No changes saved. Give the old cause an outcome and reason. " +
+          "Use supported or contradicted with evidence. For unresolved, explain what evidence is missing.");
       }
     }
     const transitions = [...history];

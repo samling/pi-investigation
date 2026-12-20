@@ -16,6 +16,8 @@ const fieldLimit = 1800;
 const factsLimit = 2000;
 const deepseekGuide = `For debugging, first satisfy any required start timestamp. Then call investigation with objective alone before searching or reading code.
 As soon as code suggests a cause, before testing it, call investigation with facts, hypothesis and next. Omit hypothesisAction on this first hypothesis.
+Keep the active cause until you test it. Put competing causes in questions. Use next for a check that distinguishes them.
+Same mechanism with more detail: use hypothesisAction="refine" with hypothesis. For a different mechanism, use hypothesisAction="replace" with hypothesis, outcome and reason. Judge the OLD cause. Cite evidence or use "unresolved" and identify the missing evidence.
 When evidence settles it, send only {"hypothesisAction":"resolve","outcome":"supported","reason":"file:line evidence"} or use "contradicted". Never send hypothesis on resolve. Keep values short.`;
 const reminderType = "investigation-reminder";
 const marker = "\n[Investigation] ";
@@ -300,10 +302,13 @@ export function installInvestigation(pi: ExtensionAPI) {
   const { storage: policy, checkpointTokens, enforceTokens } = settings;
   const level = modes.indexOf(settings.mode);
   const gated = requiresCheckpoint(settings.mode);
+  let guidedModel: string | undefined;
   if (settings.deepseekGuide) pi.on("before_agent_start", ({ systemPromptOptions: opts }, ctx) => {
+    guidedModel = undefined;
     const id = opts.model?.id ?? ctx.model?.id;
     if (!id || !/(^|\/)deepseek-v4\.1-flash(-|$)/i.test(id)) return;
     if (!opts.selectedTools.includes("investigation") || opts.hiddenTools.includes("investigation")) return;
+    guidedModel = id;
     if (!opts.appendSystemPrompt.includes(deepseekGuide)) {
       opts.appendSystemPrompt = [opts.appendSystemPrompt, deepseekGuide].filter(Boolean).join("\n\n");
     }
@@ -356,7 +361,7 @@ export function installInvestigation(pi: ExtensionAPI) {
       "For resolve, give supported or contradicted and a reason. Use reviewId separately for older hypotheses. " +
       "Empty input recalls notes. Use historyPage starting at 1 for full history.",
     parameters,
-    async execute(_id, args) {
+    async execute(_id, args, _signal, _onUpdate, ctx) {
       const { historyPage, ...update } = args;
       if (historyPage !== undefined) {
         if (Object.keys(update).length) throw new Error("Request history separately from updates.");
@@ -369,7 +374,8 @@ export function installInvestigation(pi: ExtensionAPI) {
         }
       }
       const feedback = prepareFields(update, state.log.notes());
-      const { notes, changed, prompt } = state.log.prepare(update, settings.mode === "strict");
+      const requireReview = gated && !!guidedModel && guidedModel === ctx.model?.id;
+      const { notes, changed, prompt } = state.log.prepare(update, { strict: settings.mode === "strict", requireReview });
       if (changed && !notes.objective) throw new Error("Include the objective.");
       const snapshot = recap(notes);
       const status = "Checkpoint saved." + prompt;

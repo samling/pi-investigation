@@ -41,6 +41,11 @@ export function loadSettings(agentDir: string, env = process.env) {
   if (mode === "off") return;
   if (!modes.includes(mode)) throw new Error(`Invalid mode in ${path}`);
   if (typeof settings.deepseekGuide !== "boolean") throw new Error(`Expected a boolean for deepseekGuide in ${path}`);
+  const guide = env.PI_INVESTIGATION_DEEPSEEK_GUIDE;
+  if (guide !== undefined && guide !== "1" && guide !== "0") {
+    throw new Error("Set PI_INVESTIGATION_DEEPSEEK_GUIDE to 1 or 0.");
+  }
+  const deepseekGuide = guide === undefined ? settings.deepseekGuide : guide === "1";
   const storage = env.PI_INVESTIGATION_STORAGE ?? settings.storage;
   if (!["repo", "session", "off"].includes(storage)) {
     throw new Error(env.PI_INVESTIGATION_STORAGE === undefined ? `Invalid storage in ${path}` : "Invalid PI_INVESTIGATION_STORAGE");
@@ -50,5 +55,5 @@ export function loadSettings(agentDir: string, env = process.env) {
       throw new Error(`Expected a positive integer for ${key} in ${path}`);
     }
   }
-  return { ...settings, mode, storage };
+  return { ...settings, mode, storage, deepseekGuide };
 }

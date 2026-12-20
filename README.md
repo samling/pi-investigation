@@ -89,7 +89,7 @@ Each environment variable overrides only its corresponding setting.
 | --- | --- | --- |
 | `mode` | `off` | `PI_WORKING_METHOD` |
 | `storage` | `repo` | `PI_INVESTIGATION_STORAGE` |
-| `deepseekGuide` | `false` | File only |
+| `deepseekGuide` | `false` | `PI_INVESTIGATION_DEEPSEEK_GUIDE` (1 or 0) |
 | `checkpointTokens` | 8,000 | File only |
 | `enforceTokens` | 24,000 | File only |
 
@@ -97,7 +97,25 @@ Set `"deepseekGuide": true` to add checkpoint instructions for DeepSeek V4.1 Fla
 The model ID must start with `deepseek-v4.1-flash` after any provider prefix. A suffix can start with a hyphen.
 Pi adds the guide only when the investigation tool is available to the model.
 It asks the model to record the objective before it searches and to save a cause before it tests that cause.
-It also gives an example of a valid resolution. This setting does not enforce the order of calls.
+The guide asks the model to keep competing causes in `questions` and specify a check that distinguishes them in `next`.
+It does not enforce the order of searches.
+
+To try the guide for one session, select a matching model and run the following command.
+
+```sh
+PI_INVESTIGATION_DEEPSEEK_GUIDE=1 PI_WORKING_METHOD=gated PI_INVESTIGATION_STORAGE=session pi
+```
+
+With the guide active in `gated` or `strict` mode, a change to an active hypothesis requires an explicit action.
+
+- Use `refine` for more detail about the same cause. The previous wording stays in the history.
+- Use `replace` for a different cause. Give the outcome and reason for the old cause in the same call.
+- Use `resolve` to close a cause with evidence. Omit the hypothesis text.
+
+If the evidence is inconclusive, a replacement can use `unresolved` with a reason that identifies the missing evidence.
+Clearing the hypothesis with `insufficientEvidence` also requires an outcome and reason.
+The extension rejects incomplete updates. The previous checkpoint and token count stay in effect.
+These checks apply to new calls. Pi can still replay earlier checkpoints.
 
 Use positive integers for both token counts.
 The extension uses `checkpointTokens` as the reminder interval.
@@ -117,7 +135,7 @@ Select a mode in the file or with `PI_WORKING_METHOD`. Each mode includes all fe
 | `nudge` | It adds a reminder after approximately 8,000 new tokens and a stronger reminder at 16,000. |
 | `recap` | It includes a recap in the first scheduled reminder after each save. |
 | `investigate` | It flags repeated output from `read` and `bash`. |
-| `gated` | It blocks other tools after approximately 24,000 tokens without a change to the notes. Hypotheses and reviews are optional. |
+| `gated` | It blocks other tools after approximately 24,000 tokens without a change to the notes. Hypotheses are optional. The DeepSeek guide can require reviews. |
 | `strict` | It also checks for a hypothesis or an evidence gap, a next check and a review of each hypothesis the agent replaces or clears. |
 
 In `nudge`, `recap`, `investigate`, `gated` and `strict` modes, Pi asks the agent to update its notes at least every 10 tool calls.
@@ -194,7 +212,7 @@ The extension keeps the previous text in the history without opening a review.
 ```
 
 Use `replace` for a different explanation. The previous hypothesis and all its revisions share one review ID.
-For compatibility, changed hypothesis text without an action still counts as a replacement.
+Outside guided `gated` and `strict` sessions, changed hypothesis text without an action counts as a replacement.
 
 Use `resolve` to close the active hypothesis without proposing another explanation.
 Supply `supported` or `contradicted` and the evidence for that outcome.
@@ -231,7 +249,7 @@ It checks for nonempty fields. It cannot assess the quality of the explanation o
 
 ### Review a previous hypothesis
 
-In strict mode, the agent must review the current hypothesis when it replaces or clears that hypothesis.
+Strict mode and gated mode with the DeepSeek guide require a review when the agent replaces or clears a hypothesis.
 The same call must include an outcome and a reason for the previous hypothesis.
 If either field is missing, the extension rejects the entire update.
 The first hypothesis needs no review.

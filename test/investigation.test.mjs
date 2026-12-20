@@ -9,7 +9,10 @@ const temp = mkdtempSync(join(tmpdir(), "pi-test-"));
 const agent = join(temp, "agent");
 mkdirSync(agent);
 process.env.PI_CODING_AGENT_DIR = agent;
-test.beforeEach(() => { process.env.PI_INVESTIGATION_STORAGE = "session"; });
+test.beforeEach(() => {
+  process.env.PI_INVESTIGATION_STORAGE = "session";
+  delete process.env.PI_INVESTIGATION_DEEPSEEK_GUIDE;
+});
 process.on("exit", () => rmSync(temp, { recursive: true, force: true }));
 const { default: install } = await import("../index.ts");
 
@@ -17,15 +20,22 @@ function setup(mode, tools = {}) {
   if (mode === undefined) delete process.env.PI_WORKING_METHOD;
   else process.env.PI_WORKING_METHOD = mode;
   const hooks = {};
+  const ctx = {};
   install({
     appendUsage(record) { hooks.usage = record; },
     on(name, handler) { hooks[name] = handler; },
     registerCommand(_, command) { hooks.command = command.handler; },
     registerTool(tool) {
       tools[tool.name] = tool;
-      hooks[tool.name === "investigation" ? "execute" : tool.name] = args => tool.execute("call", args);
+      hooks[tool.name === "investigation" ? "execute" : tool.name] = args => tool.execute("call", args, undefined, undefined, ctx);
     },
   });
+  if (hooks.before_agent_start) hooks.start = (id, visible = true) => {
+    ctx.model = { id };
+    const opts = { model: ctx.model, selectedTools: visible ? ["investigation"] : [], hiddenTools: [], appendSystemPrompt: "" };
+    hooks.before_agent_start({ systemPromptOptions: opts }, ctx);
+    return opts.appendSystemPrompt;
+  };
   return hooks;
 }
 
@@ -984,4 +994,78 @@ test("DeepSeek guide requires an explicit setting, matching model and visible to
   assert.equal(prompt("deepseek-v4.1-pro"), "Existing");
   assert.match(prompt(id), /^Existing\n\nFor debugging/);
   assert.equal(prompt("local/" + id).split("Omit hypothesisAction").length, 2);
+});
+
+const flash = "deepseek-v4.1-flash-1214-derisked";
+
+test("guided changes require a decision while allowing tests of competing causes", async () => {
+  process.env.PI_INVESTIGATION_DEEPSEEK_GUIDE = "1";
+  for (const mode of ["gated", "strict"]) {
+    const hooks = setup(mode);
+    assert.match(hooks.start(flash), /refine.*replace.*outcome and reason/);
+    const first = await save(hooks, { objective: "missing pixels", hypothesis: "culling", next: "inspect order" });
+    await save(hooks, { questions: "partial damage?", next: "inspect repaint region" });
+    toolTurn(hooks, read(["x".repeat(96000)]));
+    const before = await report(hooks);
+    await assert.rejects(hooks.execute({ hypothesis: "damage", facts: "discard" }), /refine.*replace/);
+    for (const update of [
+      { hypothesisAction: "replace", hypothesis: "damage" },
+      { hypothesisAction: "replace", hypothesis: "damage", outcome: "supported", reason: " " },
+      { insufficientEvidence: "missing trace", next: "check logs" },
+      { hypothesis: "" },
+    ]) await assert.rejects(hooks.execute(update), /outcome and reason/);
+    assert.deepEqual(await report(hooks), before);
+    assert.ok(hooks.tool_call({ toolName: "read" }).block);
+    const refined = await save(hooks, { hypothesisAction: "refine", hypothesis: "opaque culling" });
+    assert.equal(hooks.tool_call({ toolName: "read" }), undefined);
+    const replaced = await save(hooks, { hypothesisAction: "replace", hypothesis: "damage",
+      outcome: "contradicted", reason: "draw order excludes culling", next: "compare regions" });
+    const closed = await save(hooks, { hypothesisAction: "resolve", outcome: "supported", reason: "partial repaint" });
+    const stats = await report(hooks);
+    assert.equal(stats.hypothesisRefinements, 1);
+    assert.equal(stats.hypothesisChanges, 2);
+    assert.equal(stats.progress.resolutionPercent, 100);
+    assert.equal(stats.activeHypothesis, false);
+    assert.deepEqual(stats.pendingReviews, []);
+    hooks.session_tree({}, { sessionManager: { getBranch: () => [first, refined, replaced, closed] } });
+    assert.equal((await report(hooks)).progress.resolutionPercent, 100);
+  }
+});
+
+test("guided replacement permits uncertainty and preserves old pending reviews on replay", async () => {
+  const legacy = setup("gated");
+  const branch = [
+    await save(legacy, { objective: "why", hypothesis: "first" }),
+    await save(legacy, { hypothesis: "second" }),
+  ];
+  process.env.PI_INVESTIGATION_DEEPSEEK_GUIDE = "1";
+  const hooks = setup("gated");
+  hooks.start(flash);
+  hooks.session_tree({}, { sessionManager: { getBranch: () => branch } });
+  await save(hooks, { hypothesisAction: "replace", hypothesis: "third", outcome: "unresolved",
+    reason: "missing order", next: "check ordering" });
+  const stats = await report(hooks);
+  assert.deepEqual(stats.pendingReviews, [1]);
+  assert.equal(stats.progress.reviewedUnresolved, 1);
+  await save(hooks, { reviewId: 1, outcome: "contradicted", reason: "trace" });
+  assert.deepEqual((await report(hooks)).pendingReviews, []);
+});
+
+test("guide override respects the current model, visibility, advisory modes and file defaults", async () => {
+  writeFileSync(settingsPath, '{"deepseekGuide":true}');
+  process.env.PI_INVESTIGATION_DEEPSEEK_GUIDE = "0";
+  assert.equal(setup("gated").before_agent_start, undefined);
+  process.env.PI_INVESTIGATION_DEEPSEEK_GUIDE = "invalid";
+  assert.throws(() => setup("gated"), /PI_INVESTIGATION_DEEPSEEK_GUIDE/);
+  process.env.PI_INVESTIGATION_DEEPSEEK_GUIDE = "1";
+  for (const mode of ["gated", "investigate"]) {
+    const hooks = setup(mode);
+    hooks.start(flash);
+    await save(hooks, { objective: "why", hypothesis: "first" });
+    if (mode === "gated") hooks.start("other");
+    await save(hooks, { hypothesis: "second" });
+    hooks.start(flash, false);
+    await save(hooks, { hypothesis: "third" });
+    assert.deepEqual((await report(hooks)).pendingReviews, [1, 2]);
+  }
 });
