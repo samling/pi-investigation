@@ -75,3 +75,24 @@ test("leaves general work and explicit tool constraints alone", () => {
     "Where is foo defined? " + "a".repeat(400),
   ]) assert.equal(guidance(prompt, tools, []), "");
 });
+
+test("direct diagnostics and explicit delegation use the requested visible tool", () => {
+  const selected = ["lens_diagnostics", "Agent", "bash"];
+  for (const [prompt, tool] of [
+    ["Check the cached diagnostics for app.ts.", "lens_diagnostics"],
+    ["Show current LSP errors in app.ts.", "lens_diagnostics"],
+    ["Delegate a read-only search for foo to an Explore subagent.", "Agent"],
+    ["Have a separate general-purpose agent independently review the diff.", "Agent"],
+  ]) {
+    assert.equal(guidance(prompt, selected, []),
+      `For this request, make exactly one tool call on the first turn: ${tool}.`);
+    assert.equal(guidance(prompt, selected, [tool]), "");
+    assert.equal(guidance(prompt, ["bash"], []), "");
+  }
+  for (const prompt of [
+    "Review the current diff.", "Should we delegate this to an agent?",
+    "Show diagnostics using bash.", "Check the diagnostics after running the tests.",
+    "Ask an agent to review only if necessary.", "Check diagnostics. No tools.",
+    "Delegate the search to a background subagent.",
+  ]) assert.equal(guidance(prompt, selected, []), "");
+});

@@ -1,6 +1,6 @@
 # DeepSeek tool choice for Pi
 
-This optional extension suggests one tool for direct questions about source code.
+This optional extension suggests one tool for direct code lookups, diagnostic checks and explicit requests to delegate a task.
 It works independently of Pi investigation.
 
 ## Install
@@ -26,8 +26,11 @@ You can enclose a symbol or file path in backticks.
 | Where is resize defined? | `symbol_search` |
 | What does resize in src/widget.cpp return? | `read_symbol` |
 | Show the function at line 42 in src/widget.cpp. | `read_enclosing` |
+| Check the cached diagnostics for app.ts. | `lens_diagnostics` |
+| Delegate a search for resize to an Explore subagent. | `Agent` |
 
-If the lookup fails, the guideline suggests `grep` or `rg` through `bash` when available.
+The extension never starts an agent itself. Pi and the model handle the request.
+If a source lookup fails, the guideline suggests `grep` or `rg` through `bash` when available.
 The extension uses text patterns. It can miss a request or select the wrong tool.
 The model can ignore the suggestion or call more than one tool.
 A search result can rank files without identifying the definition line.
