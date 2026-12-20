@@ -42,12 +42,20 @@ const parameters = Type.Object({
 });
 
 // Normalize new tool calls only. Replay uses the update that the tool actually saved.
-function prepareFields(update: Update, current: Notes) {
+function prepareFields(update: Update, current: Notes, guided: boolean) {
   const messages: string[] = [];
   const unknown = Object.keys(update).filter(key => !Object.hasOwn(parameters.properties, key));
   if (unknown.length) {
     for (const key of unknown) Reflect.deleteProperty(update, key);
     messages.push("Ignored unknown fields: " + unknown.map(key => JSON.stringify(key.slice(0, 64))).join(", ") + ".");
+  }
+  const refinement = update.hypothesis?.trim().match(/^refine:[ \t]+(.+)$/i);
+  if (guided && current.hypothesis && refinement && !unknown.length &&
+      update.hypothesisAction === undefined && update.outcome === undefined && update.reason === undefined &&
+      update.reviewId === undefined && update.insufficientEvidence === undefined) {
+    update.hypothesisAction = "refine";
+    update.hypothesis = refinement[1].trim();
+    messages.push('Moved the refine label to hypothesisAction.');
   }
   const facts = update.facts?.trimEnd().split(/\r?\n/);
   const label = /^Hypothesis:\s*(.+)$/i;
@@ -374,8 +382,8 @@ export function installInvestigation(pi: ExtensionAPI) {
           throw new Error(`No changes saved. Shorten ${field} from ${value.length} to ${limit} characters or fewer.`);
         }
       }
-      const feedback = prepareFields(update, state.log.notes());
       const requireReview = gated && !!guidedModel && guidedModel === ctx.model?.id;
+      const feedback = prepareFields(update, state.log.notes(), requireReview);
       const { notes, changed, prompt } = state.log.prepare(update, { strict: settings.mode === "strict", requireReview });
       if (changed && !notes.objective) throw new Error("Include the objective.");
       const snapshot = recap(notes);

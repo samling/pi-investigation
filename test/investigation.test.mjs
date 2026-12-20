@@ -1130,3 +1130,23 @@ test("guided advisory modes still allow a refinement without evidence", async ()
   replay.session_tree({}, { sessionManager: { getBranch: () => [first, refined] } });
   assert.equal((await report(replay)).refinementsWithoutEvidence, 1);
 });
+
+test("a guided single-line refine label retains facts and still requires evidence", async () => {
+  process.env.PI_INVESTIGATION_DEEPSEEK_GUIDE = "1";
+  const hooks = setup("gated");
+  hooks.start(flash);
+  await save(hooks, { objective: "why", hypothesis: "race" });
+  const update = { hypothesis: "refine: two writers race" };
+  await assert.rejects(hooks.execute(update), /new observation/);
+  for (const extra of [
+    { hypothesis: "refine: two writers\nreplace: cache" }, { hypothesis: "maybe refine: two writers" },
+    { reviewId: 3 }, { outcome: "supported", reason: "trace" }, { extra: "unknown" },
+  ]) await assert.rejects(hooks.execute({ ...update, facts: "trace:2", ...extra }), /No changes saved/);
+  const saved = await save(hooks, { ...update, facts: "trace:2", next: "check locks" });
+  assert.match(saved.message.content[0].text, /Moved the refine label/);
+  assert.deepEqual(saved.message.details.update, {
+    facts: "trace:2", hypothesis: "two writers race", hypothesisAction: "refine", next: "check locks",
+  });
+  assert.equal((await report(hooks)).refinementsWithoutEvidence, 0);
+  assert.deepEqual((await report(hooks)).pendingReviews, []);
+});

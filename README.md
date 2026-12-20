@@ -114,6 +114,8 @@ With the guide active in `gated` or `strict` mode, a change to an active hypothe
 
 A refinement needs a distinct line in `facts` or `ruledOut` since the last change to the hypothesis.
 The same evidence cannot justify two consecutive refinements.
+For an active hypothesis, the guide also accepts the explicit prefix `refine: ` on a single line of hypothesis text.
+The tool reports the correction and checks the evidence before it saves the revision.
 When a check adds no evidence, omit `hypothesis` and `hypothesisAction`. Record the next check in `next`.
 The extension compares trimmed lines. It cannot tell whether a new line supports the explanation.
 
