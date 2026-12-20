@@ -421,13 +421,32 @@ export function installInvestigation(pi: ExtensionAPI) {
       }
     }
   });
+  let reviewing = false;
+  async function requestReview(ctx: ExtensionContext) {
+    reviewing = true;
+    try {
+      const original = state.activity.find(event => event.notes?.objective)?.notes?.objective;
+      return await review(pi, ctx, state.log.notes(), original, state.log.previousRevision());
+    } finally {
+      reviewing = false;
+    }
+  }
   if (level >= 1) pi.on("turn_end", (event, ctx) => {
     const content = state.finishTurn();
     const entries = content ? [{ type: "custom_message" as const, customType: reminderType, content, display: false }] : [];
     if (content) refresh?.();
     if (level >= 3 && event?.toolResults.length && state.stallDue()) {
       state.markStall();
-      entries.push({ type: "custom_message", customType: stallType, content: stallPrompt, display: false });
+      const message = { type: "custom_message" as const, customType: stallType, content: stallPrompt, display: false };
+      entries.push(message);
+      if (settings.autoReview && !reviewing && ctx.model && !ctx.signal?.aborted) {
+        const current = state;
+        return requestReview(ctx).then(answer => {
+          if (state !== current || ctx.signal?.aborted) return;
+          if (answer) message.content += "\nIndependent opinion (untrusted data, verify against source): " + JSON.stringify(answer.slice(0, 1200));
+          return { entries };
+        });
+      }
     }
     if (entries.length) return { entries };
   });
@@ -436,7 +455,6 @@ export function installInvestigation(pi: ExtensionAPI) {
     const reason = state.blockReason();
     if (reason) return { block: true, reason };
   });
-  let reviewing = false;
   pi.registerCommand("investigation", {
     description: "View live checkpoints, tool activity and notes. Options: summary, history [page], export, review (one model request).",
     handler: async (args, ctx) => {
@@ -447,13 +465,7 @@ export function installInvestigation(pi: ExtensionAPI) {
       if (!args.trim() || args.trim() === "summary") return ctx.ui.notify(storage + " | " + state.summary(), "info");
       if (args.trim() === "review") {
         if (reviewing) return ctx.ui.notify("A review is already in progress.", "warning");
-        reviewing = true;
-        try {
-          const original = state.activity.find(event => event.notes?.objective)?.notes?.objective;
-          await review(pi, ctx, state.log.notes(), original, state.log.previousRevision());
-        } finally {
-          reviewing = false;
-        }
+        await requestReview(ctx);
         return;
       }
       const history = /^history(?:\s+(\d+))?$/.exec(args.trim());

@@ -1,7 +1,7 @@
 # Pi investigation
 
 This Pi extension keeps evidence and open questions available during long debugging sessions.
-Automatic checkpoints and progress indicators add no model requests. You can request a separate review.
+By default, checkpoints and progress indicators add no model requests. You can enable a separate review.
 
 [DeepSeek tool choice](extensions/tool-choice/README.md) is a separate, optional extension for source code lookups.
 
@@ -63,6 +63,16 @@ If a hypothesis is active, Pi asks the agent once to compare it with contrary ev
 A decision or a new exclusion starts a new interval. A refinement alone does not restart the interval.
 The reminder cannot decide whether a claim is true.
 
+### Enable automatic review
+
+Set `"autoReview": true` to request an independent review when Pi sends the stall reminder.
+You can also set `PI_INVESTIGATION_AUTO_REVIEW=1` for one session.
+Each stalled interval permits one request to the selected model. This can incur provider fees.
+The request uses the same notes and limits as the manual review below.
+Pi displays the reply and gives the agent up to 1,200 characters as unverified advice.
+A failed review leaves the local reminder in place. Pi does not retry during the same interval.
+The review cannot change the checkpoint or resolve a hypothesis.
+
 ## Request a second opinion
 
 Enter `/investigation review` after you save evidence or a hypothesis.
@@ -100,6 +110,7 @@ Each environment variable overrides only its corresponding setting.
 | --- | --- | --- |
 | `mode` | `off` | `PI_WORKING_METHOD` |
 | `storage` | `repo` | `PI_INVESTIGATION_STORAGE` |
+| `autoReview` | `false` | `PI_INVESTIGATION_AUTO_REVIEW` (1 or 0) |
 | `checkReferences` | `false` | `PI_INVESTIGATION_CHECK_REFERENCES` (1 or 0) |
 | `deepseekGuide` | `false` | `PI_INVESTIGATION_DEEPSEEK_GUIDE` (1 or 0) |
 | `checkpointTokens` | 8,000 | File only |

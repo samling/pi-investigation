@@ -41,6 +41,7 @@ export async function review(pi: ExtensionAPI, ctx: ExtensionContext, notes: Not
       return ctx.ui.notify("The reviewer did not return a complete answer.", "warning");
     }
     ctx.ui.notify("Independent review of saved notes\n" + answer, "info");
+    return answer;
   } catch {
     ctx.ui.notify(signal.aborted ? "Review stopped." : "Review failed. Check the selected model and provider.", "warning");
   }

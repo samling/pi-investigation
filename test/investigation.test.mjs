@@ -1230,3 +1230,60 @@ test("short tasks, passive modes and missing hypotheses skip stale feedback", as
     assert.equal(stall(finish(hooks)), undefined);
   }
 });
+
+test("automatic review is optional, bounded, recorded and delivered once per stalled interval", async () => {
+  let requests = 0;
+  const ctx = {
+    model: { id: "test", provider: "test" }, ui: { notify() {} },
+    modelRegistry: { streamSimple(_, request, options) {
+      requests++;
+      assert.equal(options.maxRetries, 0);
+      assert.equal(request.tools, undefined);
+      assert.match(request.systemPrompt, /contradiction/);
+      return { result: async () => ({ stopReason: "stop", usage: { output: 25 },
+        content: [{ type: "thinking", thinking: "SECRET" }, { type: "text", text: "Test ordering." }] }) };
+    } },
+  };
+  const notes = { objective: "bug", hypothesis: "z order", facts: "scene.c:3" };
+  const plain = setup("gated");
+  await save(plain, notes);
+  await finish(plain, ctx);
+  assert.equal(requests, 0);
+  writeFileSync(settingsPath, '{"autoReview":true}');
+  const hooks = setup("gated");
+  const entry = await save(hooks, notes);
+  const first = stall(await finish(hooks, ctx));
+  assert.match(first.content, /Test ordering/);
+  assert.doesNotMatch(first.content, /SECRET/);
+  assert.equal(hooks.usage.kind, "investigation-review");
+  const branch = [entry, { type: "message", message: longRead() }, first];
+  hooks.session_tree({}, { sessionManager: { getBranch: () => branch } });
+  await finish(hooks, ctx);
+  assert.equal(requests, 1);
+  await save(hooks, { ruledOut: "mask" });
+  await finish(hooks, ctx);
+  assert.equal(requests, 2);
+});
+
+test("automatic review failure leaves the local reminder and avoids retry loops", async () => {
+  writeFileSync(settingsPath, '{"autoReview":true}');
+  const hooks = setup("investigate");
+  await save(hooks, { objective: "bug", hypothesis: "stale cache" });
+  let requests = 0;
+  const ctx = { model: { id: "test" }, ui: { notify() {} },
+    modelRegistry: { streamSimple() { requests++; throw Error("provider secret"); } } };
+  const first = stall(await finish(hooks, ctx));
+  assert.match(first.content, /contrary evidence/);
+  assert.doesNotMatch(first.content, /secret/);
+  assert.equal(stall(await finish(hooks, ctx)), undefined);
+  assert.equal(requests, 1);
+});
+
+test("review and source settings support environment overrides", async () => {
+  const { loadSettings } = await import("../settings.ts");
+  writeFileSync(settingsPath, '{"mode":"strict","autoReview":true,"checkReferences":false}');
+  const settings = loadSettings(agent, { PI_INVESTIGATION_AUTO_REVIEW: "0", PI_INVESTIGATION_CHECK_REFERENCES: "1" });
+  assert.equal(settings.autoReview, false);
+  assert.equal(settings.checkReferences, true);
+  assert.throws(() => loadSettings(agent, { PI_INVESTIGATION_AUTO_REVIEW: "yes" }), /1 or 0/);
+});
