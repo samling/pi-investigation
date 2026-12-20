@@ -964,3 +964,23 @@ test("an aborted response with no usage preserves the last measured context size
   }
   assert.equal((await report(hooks)).contextTokens, 121713);
 });
+
+test("DeepSeek guide requires an explicit setting, matching model and visible tool", () => {
+  assert.equal(setup("gated").before_agent_start, undefined);
+  writeFileSync(settingsPath, '{"deepseekGuide":"true"}');
+  assert.throws(() => setup("gated"), /boolean.*deepseekGuide/);
+  writeFileSync(settingsPath, '{"deepseekGuide":true}');
+  const hooks = setup("gated");
+  function prompt(id, selectedTools = ["investigation"], hiddenTools = []) {
+    const opts = { model: { id }, selectedTools, hiddenTools, appendSystemPrompt: "Existing" };
+    for (let i = 0; i < 2; i++) hooks.before_agent_start({ systemPromptOptions: opts }, {});
+    return opts.appendSystemPrompt;
+  }
+  const id = "deepseek-v4.1-flash-1214-derisked";
+  assert.equal(prompt(id, ["read"]), "Existing");
+  assert.equal(prompt(id, ["investigation"], ["investigation"]), "Existing");
+  assert.equal(prompt("other-model"), "Existing");
+  assert.equal(prompt("deepseek-v4.1-pro"), "Existing");
+  assert.match(prompt(id), /^Existing\n\nFor debugging/);
+  assert.equal(prompt("local/" + id).split("Omit hypothesisAction").length, 2);
+});

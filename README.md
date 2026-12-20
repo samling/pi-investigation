@@ -89,8 +89,15 @@ Each environment variable overrides only its corresponding setting.
 | --- | --- | --- |
 | `mode` | `off` | `PI_WORKING_METHOD` |
 | `storage` | `repo` | `PI_INVESTIGATION_STORAGE` |
+| `deepseekGuide` | `false` | File only |
 | `checkpointTokens` | 8,000 | File only |
 | `enforceTokens` | 24,000 | File only |
+
+Set `"deepseekGuide": true` to add checkpoint instructions for DeepSeek V4.1 Flash.
+The model ID must start with `deepseek-v4.1-flash` after any provider prefix. A suffix can start with a hyphen.
+Pi adds the guide only when the investigation tool is available to the model.
+It asks the model to record the objective before it searches and to save a cause before it tests that cause.
+It also gives an example of a valid resolution. This setting does not enforce the order of calls.
 
 Use positive integers for both token counts.
 The extension uses `checkpointTokens` as the reminder interval.

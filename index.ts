@@ -14,6 +14,9 @@ export { modes };
 type Message = MessageEndEvent["message"];
 const fieldLimit = 1800;
 const factsLimit = 2000;
+const deepseekGuide = `For debugging, first satisfy any required start timestamp. Then call investigation with objective alone before searching or reading code.
+As soon as code suggests a cause, before testing it, call investigation with facts, hypothesis and next. Omit hypothesisAction on this first hypothesis.
+When evidence settles it, send only {"hypothesisAction":"resolve","outcome":"supported","reason":"file:line evidence"} or use "contradicted". Never send hypothesis on resolve. Keep values short.`;
 const reminderType = "investigation-reminder";
 const marker = "\n[Investigation] ";
 const blockedReason = "Update investigation with current evidence and next check before continuing.";
@@ -297,6 +300,14 @@ export function installInvestigation(pi: ExtensionAPI) {
   const { storage: policy, checkpointTokens, enforceTokens } = settings;
   const level = modes.indexOf(settings.mode);
   const gated = requiresCheckpoint(settings.mode);
+  if (settings.deepseekGuide) pi.on("before_agent_start", ({ systemPromptOptions: opts }, ctx) => {
+    const id = opts.model?.id ?? ctx.model?.id;
+    if (!id || !/(^|\/)deepseek-v4\.1-flash(-|$)/i.test(id)) return;
+    if (!opts.selectedTools.includes("investigation") || opts.hiddenTools.includes("investigation")) return;
+    if (!opts.appendSystemPrompt.includes(deepseekGuide)) {
+      opts.appendSystemPrompt = [opts.appendSystemPrompt, deepseekGuide].filter(Boolean).join("\n\n");
+    }
+  });
   let store: ReturnType<typeof repository>;
   let refresh: (() => void) | undefined;
   let state = tracker(level, checkpointTokens, enforceTokens);

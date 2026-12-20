@@ -7,7 +7,7 @@ export function requiresCheckpoint(mode: string) {
   return mode === "gated" || mode === "strict";
 }
 
-const defaults = { mode: "off", storage: "repo", checkpointTokens: 8000, enforceTokens: 24000 };
+const defaults = { mode: "off", storage: "repo", deepseekGuide: false, checkpointTokens: 8000, enforceTokens: 24000 };
 
 function readSettings(path: string) {
   let raw: string;
@@ -40,6 +40,7 @@ export function loadSettings(agentDir: string, env = process.env) {
   const mode = method ?? settings.mode;
   if (mode === "off") return;
   if (!modes.includes(mode)) throw new Error(`Invalid mode in ${path}`);
+  if (typeof settings.deepseekGuide !== "boolean") throw new Error(`Expected a boolean for deepseekGuide in ${path}`);
   const storage = env.PI_INVESTIGATION_STORAGE ?? settings.storage;
   if (!["repo", "session", "off"].includes(storage)) {
     throw new Error(env.PI_INVESTIGATION_STORAGE === undefined ? `Invalid storage in ${path}` : "Invalid PI_INVESTIGATION_STORAGE");
