@@ -434,7 +434,8 @@ export function installInvestigation(pi: ExtensionAPI) {
         if (reviewing) return ctx.ui.notify("A review is already in progress.", "warning");
         reviewing = true;
         try {
-          await review(pi, ctx, state.log.notes(), state.activity.find(event => event.notes?.objective)?.notes?.objective);
+          const original = state.activity.find(event => event.notes?.objective)?.notes?.objective;
+          await review(pi, ctx, state.log.notes(), original, state.log.previousRevision());
         } finally {
           reviewing = false;
         }

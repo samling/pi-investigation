@@ -193,6 +193,7 @@ export function evidence() {
     explored: () => explored,
     unresolved: () => history.filter(h => h.outcome === "unresolved").map(h => h.id),
     notes: () => notes,
+    previousRevision: () => revisions.at(-1),
     metrics: () => ({
       facts: lines(notes.facts).length, excludedCauses: lines(notes.ruledOut).length,
       openQuestions: lines(notes.questions).length, hypothesisChanges: history.length,

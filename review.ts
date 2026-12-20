@@ -12,18 +12,25 @@ const instructions = [
   "Answer in at most 100 words.",
 ].join(" ");
 
-export async function review(pi: ExtensionAPI, ctx: ExtensionContext, notes: Notes, original?: string) {
+export async function review(pi: ExtensionAPI, ctx: ExtensionContext, notes: Notes, original?: string, previous?: string) {
   const model = ctx.model;
   if (!model) return ctx.ui.notify("Select a model before requesting a review.", "warning");
   if (!notes.objective || !(notes.facts || notes.hypothesis || notes.insufficientEvidence)) {
     return ctx.ui.notify("Save an objective and evidence or a hypothesis before requesting a review.", "warning");
   }
-  const payload = { original: original !== notes.objective ? original : undefined, notes: recap(notes) };
+  const payload = {
+    original: original !== notes.objective ? original : undefined,
+    previousRevision: previous && previous.length > 600 ? previous.slice(0, 597) + "..." : previous,
+    notes: recap(notes),
+  };
+  const comparison = previous
+    ? " Compare the previous revision with the current cause. If the mechanism changed, identify the discarded claim and assess it against the evidence."
+    : "";
   const timeout = AbortSignal.timeout(60_000);
   const signal = ctx.signal ? AbortSignal.any([timeout, ctx.signal]) : timeout;
   try {
     const result = await ctx.modelRegistry.streamSimple(model, {
-      systemPrompt: instructions,
+      systemPrompt: instructions + comparison,
       messages: [{ role: "user", content: JSON.stringify(payload), timestamp: Date.now() }],
     }, { signal, maxTokens: 1024, maxRetries: 0, reasoning: "low" }).result();
     pi.appendUsage({ kind: "investigation-review", model: model.id, provider: model.provider, usage: result.usage });

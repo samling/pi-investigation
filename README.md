@@ -59,7 +59,9 @@ Outside the terminal interface, `/investigation` returns the same text summary.
 Enter `/investigation review` after you save evidence or a hypothesis.
 This command sends a separate request to the selected model through Pi.
 It sends a recap of the current notes and the original objective if the objective changed.
-It does not send the full conversation or give the reviewer tools.
+If the agent refined the active hypothesis, the reviewer also receives up to 600 characters of the preceding version.
+It checks whether the agent changed the suspected cause without assessing the previous explanation.
+The command does not send the full conversation or give the reviewer tools.
 
 The reviewer checks the direction of the investigation and suggests a static code check to test the explanation.
 The reviewer can share the same biases as the main agent. Verify its advice against the code.

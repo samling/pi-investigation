@@ -1150,3 +1150,28 @@ test("a guided single-line refine label retains facts and still requires evidenc
   assert.equal((await report(hooks)).refinementsWithoutEvidence, 0);
   assert.deepEqual((await report(hooks)).pendingReviews, []);
 });
+
+test("review compares only the preceding revision of the active cause on this branch", async () => {
+  const hooks = setup("gated");
+  const first = await save(hooks, { objective: "why", hypothesis: "first " + "x".repeat(1000) });
+  const second = await save(hooks, { hypothesisAction: "refine", hypothesis: "second" });
+  await save(hooks, { hypothesisAction: "refine", hypothesis: "third" });
+  const sent = [];
+  const ctx = {
+    model: { id: "test", provider: "local" }, ui: { notify() {} },
+    modelRegistry: { streamSimple(_, input) {
+      sent.push(JSON.parse(input.messages[0].content));
+      return { result: async () => ({ content: [{ type: "text", text: "done" }], stopReason: "stop", usage: {} }) };
+    } },
+  };
+  await hooks.command("review", ctx);
+  assert.equal(sent[0].previousRevision, "second");
+  hooks.session_tree({}, { sessionManager: { getBranch: () => [first, second] } });
+  await hooks.command("review", ctx);
+  assert.equal(sent[1].previousRevision.length, 600);
+  assert.match(sent[1].previousRevision, /^first .*\.\.\.$/);
+  assert.equal(sent[1].notes.hypothesis, "second");
+  await save(hooks, { hypothesisAction: "replace", hypothesis: "other", outcome: "contradicted", reason: "trace" });
+  await hooks.command("review", ctx);
+  assert.equal(sent[2].previousRevision, undefined);
+});
