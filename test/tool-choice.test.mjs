@@ -41,6 +41,8 @@ const tools = ["read_symbol", "read_enclosing", "symbol_search", "bash"];
 test("selects one tool for a direct source lookup", () => {
   for (const [prompt, expected] of [
     ["Where is Foo::bar implemented?", "symbol_search"],
+    ["Where is `Foo::bar` implemented? Give the source path and line.", "symbol_search"],
+    ["What does `resize` do in `src/widget.cpp`?", "read_symbol"],
     ["Find the definition of resize.", "symbol_search"],
     ["What does resize in src/widget.cpp return?", "read_symbol"],
     ["What does resize do in src/widget.cpp?", "read_symbol"],
@@ -48,7 +50,7 @@ test("selects one tool for a direct source lookup", () => {
     ["What's in the function surrounding line 42 of src/widget.cpp?", "read_enclosing"],
   ]) {
     assert.equal(guidance(prompt, tools, []),
-      `For this lookup, call ${expected} first and wait for its result. Use rg via bash only if the lookup fails.`);
+      `For this lookup, make exactly one tool call on the first turn: ${expected}. If it fails, try rg via bash.`);
   }
 });
 
@@ -57,7 +59,7 @@ test("respects hidden and missing tools", () => {
   assert.equal(guidance(prompt, tools, ["symbol_search"]), "");
   assert.equal(guidance(prompt, ["bash"], []), "");
   assert.doesNotMatch(guidance(prompt, tools, ["bash"]), /bash|grep/);
-  assert.match(guidance(prompt, [...tools, "grep"], []), /Use grep only/);
+  assert.match(guidance(prompt, [...tools, "grep"], []), /try grep/);
 });
 
 test("leaves general work and explicit tool constraints alone", () => {
@@ -67,6 +69,8 @@ test("leaves general work and explicit tool constraints alone", () => {
     "Show the first 20 lines of main.c.",
     "Where is foo defined? Use only bash.",
     "Where is foo defined? Use rg.",
+    "Where is foo defined? No tools.",
+    "Find the definition of foo and explain its callers.",
     "Where is foo defined?\nRead the docs.",
     "Where is foo defined? " + "a".repeat(400),
   ]) assert.equal(guidance(prompt, tools, []), "");

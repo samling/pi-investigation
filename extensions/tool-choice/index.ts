@@ -1,11 +1,13 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 function lookupTool(prompt: string) {
-  const text = prompt.trim();
-  if (text.length > 400 || /[\r\n]/.test(text)) return;
+  if (prompt.length > 400) return;
+  const text = prompt.trim().replace(/`([\w./:-]+)`/g, "$1");
+  if (/[\r\n]/.test(text)) return;
   if (!/^(?:please )?(?:where is|locate|find|show|what(?:'s| is| does))\b/i.test(text)) return;
-  if (/\b(?:edit|fix|change|modify|replace|rename|refactor|delete|run|implement|avoid|without|don't|do not|only|then)\b/i.test(text)) return;
-  if (/\b(?:bash|rg|grep|symbol_search|read_symbol|read_enclosing|use|using|instead)\b/i.test(text)) return;
+  if (/\b(?:edit|fix|change|modify|replace|rename|refactor|delete|run|implement|also|avoid|without|don't|do not|only|then)\b/i.test(text)) return;
+  if (/\b(?:bash|rg|grep|symbol_search|read_symbol|read_enclosing|use|using|instead|tools?|shell|commands?|terminal|search with)\b/i.test(text)) return;
+  if (/\band\s+(?!line\b)/i.test(text)) return;
 
   const file = /(?:^|[\s`"'])(?:[\w.\/-]+\/)?[\w-]+\.(?:[cm]?[jt]sx?|py|rs|go|c|cc|cpp|cxx|h|hpp|java|kt|swift|rb|cs|lua|zig)\b/i;
   if (file.test(text)) {
@@ -25,8 +27,8 @@ export function guidance(prompt: string, selected: readonly string[], hidden: re
   const visible = (name: string) => selected.includes(name) && !hidden.includes(name);
   if (!tool || !visible(tool)) return "";
   const fallback = visible("grep") ? "grep" : visible("bash") ? "rg via bash" : undefined;
-  const retry = fallback ? ` Use ${fallback} only if the lookup fails.` : "";
-  return `For this lookup, call ${tool} first and wait for its result.${retry}`;
+  const retry = fallback ? ` If it fails, try ${fallback}.` : "";
+  return `For this lookup, make exactly one tool call on the first turn: ${tool}.${retry}`;
 }
 
 export default function toolChoice(pi: ExtensionAPI) {

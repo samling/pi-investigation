@@ -17,7 +17,9 @@ Use `pi list` to check the package path.
 ## How it works
 
 The extension checks short, single-line English requests of up to 400 characters for DeepSeek V4 models.
-It adds a guideline only if Pi exposes the matching tool to the model.
+The extension asks the model to make one tool call on its first turn.
+It adds this guideline only if Pi exposes the matching tool to the model.
+You can enclose a symbol or file path in backticks.
 
 | Example request | Suggested first tool |
 | --- | --- |
@@ -28,6 +30,8 @@ It adds a guideline only if Pi exposes the matching tool to the model.
 If the lookup fails, the guideline suggests `grep` or `rg` through `bash` when available.
 The extension uses text patterns. It can miss a request or select the wrong tool.
 The model can ignore the suggestion or call more than one tool.
+A search result can rank files without identifying the definition line.
+Check the source before you report an exact line number.
 
 The extension adds no tools, permissions, or model requests.
 The first-tool guidance in [@bacnh85/pi-deepseek-tools](https://pi.dev/packages/@bacnh85/pi-deepseek-tools) inspired this approach.
