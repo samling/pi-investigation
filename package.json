@@ -7,8 +7,8 @@
   "pi": { "extensions": ["./index.ts"] },
   "files": ["index.ts", "dashboard.ts", "progress.ts", "review.ts", "evidence.ts", "repository.ts", "settings.ts"],
   "scripts": {
-    "test": "node test/investigation.test.mjs",
-    "typecheck": "tsc --noEmit --strict --skipLibCheck --allowImportingTsExtensions --module nodenext --target es2023 --types node index.ts"
+    "test": "node test/investigation.test.mjs && node test/tool-choice.test.mjs",
+    "typecheck": "tsc --noEmit --strict --skipLibCheck --allowImportingTsExtensions --module nodenext --target es2023 --types node index.ts extensions/tool-choice/index.ts"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "^1.10.0",

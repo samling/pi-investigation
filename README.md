@@ -3,6 +3,8 @@
 This Pi extension keeps evidence and open questions available during long debugging sessions.
 Automatic checkpoints and progress indicators add no model requests. You can request a separate review.
 
+[DeepSeek tool choice](extensions/tool-choice/README.md) is a separate, optional extension for source code lookups.
+
 ## Install and start
 
 1. Open the directory that contains your clone of this package.
