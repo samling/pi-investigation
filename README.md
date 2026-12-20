@@ -108,9 +108,14 @@ PI_INVESTIGATION_DEEPSEEK_GUIDE=1 PI_WORKING_METHOD=gated PI_INVESTIGATION_STORA
 
 With the guide active in `gated` or `strict` mode, a change to an active hypothesis requires an explicit action.
 
-- Use `refine` for more detail about the same cause. The previous wording stays in the history.
+- Use `refine` for more detail about the same cause. Record a new fact or exclusion before or with the refinement.
 - Use `replace` for a different cause. Give the outcome and reason for the old cause in the same call.
 - Use `resolve` to close a cause with evidence. Omit the hypothesis text.
+
+A refinement needs a distinct line in `facts` or `ruledOut` since the last change to the hypothesis.
+The same evidence cannot justify two consecutive refinements.
+When a check adds no evidence, omit `hypothesis` and `hypothesisAction`. Record the next check in `next`.
+The extension compares trimmed lines. It cannot tell whether a new line supports the explanation.
 
 If the evidence is inconclusive, a replacement can use `unresolved` with a reason that identifies the missing evidence.
 Clearing the hypothesis with `insufficientEvidence` also requires an outcome and reason.
@@ -345,6 +350,7 @@ The export command writes this file even when you set `storage` to `off`.
 | `firstHypothesisCall` | First tool call that saved a hypothesis, starting at 1. The value is `null` if no call saved one. |
 | `activeHypothesis` | The current notes contain a hypothesis |
 | `hypothesisRefinements` | Revisions of the same explanation |
+| `refinementsWithoutEvidence` | Saved refinements without a new fact or exclusion since the previous version of the hypothesis |
 | `hypothesisChanges` | Archived hypotheses, including replacements and resolutions |
 | `pendingReviews` | IDs of previous hypotheses that still need a review |
 | `unresolvedHypotheses` | Hypotheses that need a review or have an explicit unresolved outcome |

@@ -17,7 +17,8 @@ const factsLimit = 2000;
 const deepseekGuide = `For debugging, first satisfy any required start timestamp. Then call investigation with objective alone before searching or reading code.
 As soon as code suggests a cause, before testing it, call investigation with facts, hypothesis and next. Omit hypothesisAction on this first hypothesis.
 Keep the active cause until you test it. Put competing causes in questions. Use next for a check that distinguishes them.
-Same mechanism with more detail: use hypothesisAction="refine" with hypothesis. For a different mechanism, use hypothesisAction="replace" with hypothesis, outcome and reason. Judge the OLD cause. Cite evidence or use "unresolved" and identify the missing evidence.
+Record the result of each check in facts (file:line) or ruledOut. If nothing changed, keep the cause and update only next.
+Use hypothesisAction="refine" only when new evidence narrows the same mechanism. For a different mechanism, use hypothesisAction="replace" with hypothesis, outcome and reason. Judge the OLD cause. Cite evidence or use "unresolved" and identify the missing evidence.
 When evidence settles it, send only {"hypothesisAction":"resolve","outcome":"supported","reason":"file:line evidence"} or use "contradicted". Never send hypothesis on resolve. Keep values short.`;
 const reminderType = "investigation-reminder";
 const marker = "\n[Investigation] ";

@@ -1016,7 +1016,9 @@ test("guided changes require a decision while allowing tests of competing causes
     ]) await assert.rejects(hooks.execute(update), /outcome and reason/);
     assert.deepEqual(await report(hooks), before);
     assert.ok(hooks.tool_call({ toolName: "read" }).block);
-    const refined = await save(hooks, { hypothesisAction: "refine", hypothesis: "opaque culling" });
+    const refined = await save(hooks, {
+      hypothesisAction: "refine", hypothesis: "opaque culling", facts: "scene.c:4 subtracts opaque regions",
+    });
     assert.equal(hooks.tool_call({ toolName: "read" }), undefined);
     const replaced = await save(hooks, { hypothesisAction: "replace", hypothesis: "damage",
       outcome: "contradicted", reason: "draw order excludes culling", next: "compare regions" });
@@ -1068,4 +1070,63 @@ test("guide override respects the current model, visibility, advisory modes and 
     await save(hooks, { hypothesis: "third" });
     assert.deepEqual((await report(hooks)).pendingReviews, [1, 2]);
   }
+});
+
+test("guided refinements need new evidence and failed attempts preserve the block", async () => {
+  process.env.PI_INVESTIGATION_DEEPSEEK_GUIDE = "1";
+  for (const mode of ["gated", "strict"]) {
+    const hooks = setup(mode);
+    hooks.start(flash);
+    const facts = "cache.c:7 skips updates";
+    await save(hooks, { objective: "why", hypothesis: "cache", next: "inspect invalidation", facts });
+    toolTurn(hooks, read(["x".repeat(96000)]));
+    const before = await report(hooks);
+    const change = { hypothesisAction: "refine", hypothesis: "stale cache" };
+    for (const extra of [{}, { facts: "  " + facts }, { next: "another check" }, { questions: "race?" }]) {
+      await assert.rejects(hooks.execute({ ...change, ...extra }), /new observation.*omit hypothesis/);
+    }
+    assert.deepEqual(await report(hooks), before);
+    assert.ok(hooks.tool_call({ toolName: "read" }).block);
+    await save(hooks, { ...change, ruledOut: "race: single writer" });
+    assert.equal(hooks.tool_call({ toolName: "read" }), undefined);
+    assert.equal((await report(hooks)).hypothesisRefinements, 1);
+    await assert.rejects(hooks.execute({ ...change, hypothesis: "older cache", ruledOut: "race: single writer" }), /new observation/);
+    await save(hooks, { next: "compare versions" });
+    await save(hooks, { hypothesisAction: "resolve", outcome: "supported", reason: "versions differ" });
+    assert.equal((await report(hooks)).activeHypothesis, false);
+  }
+});
+
+test("evidence saved separately supports one refinement on the current branch only", async () => {
+  process.env.PI_INVESTIGATION_DEEPSEEK_GUIDE = "1";
+  const hooks = setup("gated");
+  hooks.start(flash);
+  const first = await save(hooks, { objective: "why", hypothesis: "race" });
+  const fact = await save(hooks, { facts: "a.c:2 two writers" });
+  const check = await save(hooks, { next: "check locks" });
+  const change = { hypothesisAction: "refine", hypothesis: "two writers race" };
+  const resume = branch => hooks.session_tree({}, { sessionManager: { getBranch: () => branch } });
+  resume([first]);
+  await assert.rejects(hooks.execute(change), /new observation/);
+  resume([first, fact, check]);
+  const refined = await save(hooks, change);
+  resume([first, fact, check, refined]);
+  assert.equal((await report(hooks)).refinementsWithoutEvidence, 0);
+  await assert.rejects(hooks.execute({ ...change, hypothesis: "two unlocked writers" }), /new observation/);
+  await save(hooks, { facts: "a.c:3 locked" });
+  await save(hooks, { hypothesisAction: "replace", hypothesis: "cache", outcome: "contradicted", reason: "locked" });
+  await assert.rejects(hooks.execute({ ...change, hypothesis: "stale cache" }), /new observation/);
+});
+
+test("guided advisory modes still allow a refinement without evidence", async () => {
+  process.env.PI_INVESTIGATION_DEEPSEEK_GUIDE = "1";
+  const hooks = setup("investigate");
+  hooks.start(flash);
+  const first = await save(hooks, { objective: "why", hypothesis: "cache" });
+  const refined = await save(hooks, { hypothesisAction: "refine", hypothesis: "old cache" });
+  assert.equal((await report(hooks)).refinementsWithoutEvidence, 1);
+  const replay = setup("gated");
+  replay.start(flash);
+  replay.session_tree({}, { sessionManager: { getBranch: () => [first, refined] } });
+  assert.equal((await report(replay)).refinementsWithoutEvidence, 1);
 });

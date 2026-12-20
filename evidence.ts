@@ -44,7 +44,8 @@ export function evidence() {
   let notes: Notes = {};
   let history: Transition[] = [];
   let revisions: string[] = [];
-  let refinements = 0;
+  let refinements = 0, refinementsWithoutEvidence = 0;
+  let evidenceSinceHypothesis = false;
   let explored = false;
 
   function prepare(args: Update, { strict = false, requireReview = false } = {}) {
@@ -93,6 +94,12 @@ export function evidence() {
     const changed = previous && previous !== next.hypothesis;
     const refining = changed && action === "refine";
     const closing = changed && !refining;
+    const newEvidence = next.facts !== notes.facts || next.ruledOut !== notes.ruledOut;
+    const lacksEvidence = refining && !newEvidence && !evidenceSinceHypothesis;
+    if (requireReview && lacksEvidence) {
+      throw new Error("No changes saved. Include a new observation in facts (file:line) or an exclusion in ruledOut. " +
+        "If evidence is unchanged, omit hypothesis and hypothesisAction. Give one test in next.");
+    }
     if (closing && (strict || requireReview)) {
       if (requireReview && next.hypothesis && !action) {
         throw new Error('No changes saved. For the same cause, retry with hypothesisAction="refine". ' +
@@ -147,7 +154,9 @@ export function evidence() {
         if (refining) {
           revisions.push(previous);
           refinements++;
+          if (lacksEvidence) refinementsWithoutEvidence++;
         } else if (closing) revisions = [];
+        evidenceSinceHypothesis = !!previous && previous === next.hypothesis && (newEvidence || evidenceSinceHypothesis);
         notes = next;
         history = transitions;
         explored ||= substantive;
@@ -187,7 +196,7 @@ export function evidence() {
     metrics: () => ({
       facts: lines(notes.facts).length, excludedCauses: lines(notes.ruledOut).length,
       openQuestions: lines(notes.questions).length, hypothesisChanges: history.length,
-      hypothesisRefinements: refinements,
+      hypothesisRefinements: refinements, refinementsWithoutEvidence,
       unresolvedHypotheses: history.filter(h => h.outcome === "unresolved").length,
       pendingReviews: history.filter(h => !h.reason).map(h => h.id),
     }),
