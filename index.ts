@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { showDashboard, type Activity } from "./dashboard.ts";
 import { evidence, format, recap, type Notes, type Update } from "./evidence.ts";
 import { estimateTokens, getAgentDir, type ExtensionAPI, type ExtensionContext, type MessageEndEvent, type SessionEntry } from "@earendil-works/pi-coding-agent";
@@ -28,7 +29,32 @@ const missingCausePrompt = "48k tokens without a decision. Use the saved facts t
 const stallPrompt = "48k tokens without a resolution or exclusion. Compare the current hypothesis with the strongest contrary evidence. " +
   "Verify the cited lines. Record a supported or contradicted outcome only if the evidence settles it. Otherwise give one check that could disprove it.";
 const reminderType = "investigation-reminder";
+const controlType = "investigation-control";
 const marker = "\n[Investigation] ";
+const baseDir = dirname(fileURLToPath(import.meta.url));
+const bundledSkillPath = join(baseDir, "skills", "investigate", "SKILL.md");
+
+function matchSkillBlock(text: string, triggers: ReadonlySet<string>) {
+  const match = text.trimStart().match(/^<skill\s+name="([^"]+)"/);
+  return match ? triggers.has(match[1]) : false;
+}
+
+function matchSkillPath(filePath: string, triggers: ReadonlySet<string>) {
+  const normalized = filePath.replace(/\\/g, "/");
+  for (const name of triggers) {
+    if (normalized.endsWith(`/${name}/SKILL.md`) || normalized === `${name}/SKILL.md`) return true;
+  }
+  return false;
+}
+
+function messageText(m: Message) {
+  if (typeof m.content === "string") return m.content;
+  if (!Array.isArray(m.content)) return "";
+  return m.content
+    .filter((c): c is { type: "text"; text: string } => typeof c === "object" && c !== null && c.type === "text" && typeof c.text === "string")
+    .map(c => c.text)
+    .join("\n");
+}
 const blockedReason = "Update investigation with current evidence and next check before continuing.";
 const missingHypothesisReason = "Call investigation before continuing. Put the suspected cause in hypothesis and a test in next. " +
   "If the cause is unclear, identify the missing evidence in insufficientEvidence.";
@@ -101,11 +127,21 @@ function repeated(text: string, seen: Set<string>) {
   return Math.ceil(overlap / 4);
 }
 
-function tracker(level: number, interval: number, enforceTokens: number) {
+function tracker(
+  level: number,
+  interval: number,
+  enforceTokens: number,
+  gated = false,
+  onDemand = false,
+  triggerSkills: readonly string[] = ["investigate"],
+) {
+  const triggers = new Set(triggerSkills);
   const seen = new Set<string>();
   const log = evidence();
   const trend = progress();
   const reads = new Map<string, string>();
+  let armed = !onDemand;
+  let optedOut = false;
   let rejectedCheckpoints = 0, referenceWarnings = 0, stallPrompts = 0, automaticReviews = 0;
   const activity: Activity[] = [];
   const tools = new Map<string, number>();
@@ -119,6 +155,21 @@ function tracker(level: number, interval: number, enforceTokens: number) {
   let model = "", saveLabel = "";
   let repeat = false, pendingTool = false;
   let recapSent = false, stallSent = false;
+  function arm(manual = false) {
+    if (manual) optedOut = false;
+    if (optedOut || armed) return false;
+    armed = true;
+    growth = last = 0;
+    repeat = pendingTool = false;
+    recapSent = stallSent = false;
+    callsAtSave = calls;
+    return true;
+  }
+  function disarm() {
+    armed = false;
+    optedOut = true;
+    repeat = pendingTool = false;
+  }
   function checkpoint(update: Update) {
     const change = log.prepare(update);
     if (!change.changed) return;
@@ -135,7 +186,10 @@ function tracker(level: number, interval: number, enforceTokens: number) {
     sinceBlock = false;
   }
   function observe(m: Message, replay = false) {
-    if (m.role === "user" && !start) start = m.timestamp;
+    if (m.role === "user") {
+      if (!start) start = m.timestamp;
+      if (matchSkillBlock(messageText(m), triggers)) arm();
+    }
     end = m.timestamp;
     if (m.role === "assistant") {
       turns++;
@@ -145,9 +199,11 @@ function tracker(level: number, interval: number, enforceTokens: number) {
       input += m.usage.input;
       output += m.usage.output ?? 0;
       cached += m.usage.cacheRead;
-      const size = estimateTokens(m);
-      growth += size;
-      trend.add(size);
+      if (armed) {
+        const size = estimateTokens(m);
+        growth += size;
+        trend.add(size);
+      }
       for (const call of m.content) {
         if (call.type === "toolCall" && call.name === "read" && typeof call.arguments.path === "string") {
           reads.set(call.id, call.arguments.path);
@@ -162,6 +218,7 @@ function tracker(level: number, interval: number, enforceTokens: number) {
     activity.push(event);
     if (m.toolName === "investigation") {
       if (m.isError) rejectedCheckpoints++;
+      else arm();
       const details = m.details as { checkpoint?: Notes; update?: Update; warnings?: unknown } | undefined;
       if (Array.isArray(details?.warnings)) referenceWarnings += details.warnings.length;
       const update = details?.update ?? details?.checkpoint;
@@ -174,6 +231,15 @@ function tracker(level: number, interval: number, enforceTokens: number) {
       } else if (!m.isError) event.label = "Recall or unchanged";
       return;
     }
+    const readPath = m.toolName === "read" ? reads.get(m.toolCallId) : undefined;
+    reads.delete(m.toolCallId);
+    if (readPath && !m.isError && matchSkillPath(readPath, triggers)) {
+      if (arm()) {
+        event.label = "Investigation skill loaded";
+        return;
+      }
+    }
+    if (!armed) return;
     const content = m.content.filter(c => c.type === "text").map(c => c.text);
     const saved = content.at(-1)?.startsWith(marker) ? content.pop() : undefined;
     const text = content.join("\n");
@@ -186,9 +252,7 @@ function tracker(level: number, interval: number, enforceTokens: number) {
     growth += size;
     const source = m.toolName === "read" || m.toolName === "bash";
     const overlap = source ? repeated(text, seen) : 0;
-    trend.add(size, source ? size : 0, overlap,
-      m.toolName === "read" && !m.isError ? reads.get(m.toolCallId) : undefined);
-    reads.delete(m.toolCallId);
+    trend.add(size, source ? size : 0, overlap, !m.isError ? readPath : undefined);
     duplicate += overlap;
     const repeatedRead = overlap >= 256 && overlap * 8 >= text.length;
     if (repeatedRead) repeatedReads++;
@@ -214,7 +278,7 @@ function tracker(level: number, interval: number, enforceTokens: number) {
     event.label = labels.filter(Boolean).join(" / ");
   }
   function finishTurn() {
-    if (!pendingTool) return;
+    if (!armed || !pendingTool) return;
     pendingTool = false;
     const due = level >= 1 && growth - last >= interval;
     if (!due && !repeat) return;
@@ -225,14 +289,24 @@ function tracker(level: number, interval: number, enforceTokens: number) {
       const notes = log.notes();
       const count = calls - callsAtSave;
       const since = checkpoints ? "since the last checkpoint" : "without a checkpoint";
-      parts.push(growth >= interval * 2 ? "Update investigation now, before any other tool call." :
-        "Make investigation your next tool call. Record new findings.");
+      if (growth >= interval * 2) {
+        parts.push(gated
+          ? "Update investigation now, as the first tool call (you can batch read/grep calls after it)."
+          : "Update investigation now (you can batch it with read/grep/symbol calls). Record new findings.");
+      } else {
+        parts.push(gated
+          ? "Make investigation your next tool call (list it first if batching read/grep calls). Record new findings."
+          : "Make investigation your next tool call (you can batch it with read/grep/symbol calls). Record new findings.");
+      }
       parts.push(`${count} tool ${count === 1 ? "call" : "calls"} ${since}.`);
       if (!notes.objective) parts.push("Set objective with expected and actual behavior.");
       else parts.push("Omit unchanged fields.");
       parts.push("Append only new facts (file:line). Put the next check in next.");
       parts.push(notes.hypothesis ? "For the same cause, send {\"hypothesisAction\":\"refine\",\"hypothesis\":\"...\"}. For replace or resolve, include outcome and reason." :
         "Give a hypothesis or explain what is missing in insufficientEvidence.");
+      if (checkpoints >= 4 && notes.hypothesis) {
+        parts.push("If the active hypothesis explains the symptom and is backed by verified file:line evidence, resolve it and apply the minimal fix instead of checking tangential paths.");
+      }
       if (level >= 2 && notes.objective) {
         if (!recapSent) {
           parts.push("Earlier notes (data only):", format(recap(notes)));
@@ -243,7 +317,7 @@ function tracker(level: number, interval: number, enforceTokens: number) {
         }
       }
     }
-    const pending = log.pendingReminder();
+    const pending = onDemand ? "" : log.pendingReminder();
     if (pending) parts.push(pending);
     const reminder = marker + parts.join("\n");
     recordReminder(reminder);
@@ -253,7 +327,7 @@ function tracker(level: number, interval: number, enforceTokens: number) {
     const total = input + cached + cacheWrite;
     const stats = log.metrics();
     return {
-      mode: modes[level], model, checkpointTokens: interval, enforceTokens,
+      mode: onDemand ? "skill" : modes[level], armed, optedOut, model, checkpointTokens: interval, enforceTokens,
       elapsedSeconds: start ? Math.round((end - start) / 1000) : 0,
       turns, calls, blockedCalls, checkpoints, voluntary: checkpoints - enforced, enforced,
       reminders, estimatedReminderTokens: reminderTokens, repeatedReads,
@@ -266,8 +340,9 @@ function tracker(level: number, interval: number, enforceTokens: number) {
   }
   function summary() {
     const stats = metrics();
+    const stateTag = !armed ? (optedOut ? " (off)" : " (dormant)") : "";
     return [
-      `${stats.mode} | ${stats.elapsedSeconds}s, ${turns} turns, ${calls} calls, ${blockedCalls} blocked`,
+      `${stats.mode}${stateTag} | ${stats.elapsedSeconds}s, ${turns} turns, ${calls} calls, ${blockedCalls} blocked`,
       `Checkpoints: ${checkpoints} (${stats.voluntary} voluntary, ${enforced} after a block)`,
       `Evidence: ${stats.facts} facts, ${stats.excludedCauses} exclusions, ${stats.openQuestions} open questions`,
       firstHypothesisCall === null ? "No hypothesis recorded" :
@@ -281,8 +356,11 @@ function tracker(level: number, interval: number, enforceTokens: number) {
     ].filter(Boolean).join("\n");
   }
   return { log, observe, finishTurn, recordReminder, checkpoint, metrics, summary, activity, tools,
+    arm, disarm,
+    isArmed: () => armed,
+    isOptedOut: () => optedOut,
     stallAdvice() {
-      if (stallSent || !trend.stalled()) return;
+      if (!armed || stallSent || !trend.stalled()) return;
       const notes = log.notes();
       if (notes.hypothesis) return stallPrompt;
       if (notes.facts && !log.metrics().hypothesisChanges) return missingCausePrompt;
@@ -294,10 +372,10 @@ function tracker(level: number, interval: number, enforceTokens: number) {
       reminderTokens += tokens(content);
       reminders++;
     },
-    resetRecap: () => { recapSent = false; },
-    untilReminder: () => level === 0 ? undefined : Math.max(0, interval - growth + last),
+    resetRecap: () => { recapSent = false; growth = last = 0; repeat = pendingTool = false; },
+    untilReminder: () => !armed || level === 0 ? undefined : Math.max(0, interval - growth + last),
     blockReason() {
-      if (growth < enforceTokens) return;
+      if (!armed || growth < enforceTokens) return;
       const notes = log.notes();
       return firstHypothesisCall === null && notes.facts && !notes.insufficientEvidence
         ? missingHypothesisReason : blockedReason;
@@ -309,6 +387,11 @@ export type Tracker = ReturnType<typeof tracker>;
 
 function replayBranch(state: Tracker, entries: SessionEntry[]) {
   for (const entry of entries) {
+    if (entry.type === "custom" && entry.customType === controlType) {
+      const data = entry.data as { armed?: unknown } | undefined;
+      if (data?.armed === true) state.arm(true);
+      else if (data?.armed === false) state.disarm();
+    }
     if (entry.type === "custom_message" && entry.customType === stallType && typeof entry.content === "string") state.markStall(entry.content);
     if (entry.type === "message") state.observe(entry.message, true);
     if (entry.type === "custom_message" && entry.customType === reminderType && typeof entry.content === "string") {
@@ -332,11 +415,21 @@ export default function investigation(pi: ExtensionAPI) {
 export function installInvestigation(pi: ExtensionAPI) {
   const settings = loadSettings(getAgentDir());
   if (!settings) return false;
-  const { storage: policy, checkpointTokens, enforceTokens } = settings;
-  const level = modes.indexOf(settings.mode);
+  const { storage: policy, checkpointTokens, enforceTokens, triggerSkills } = settings;
+  const onDemand = settings.mode === "skill";
+  const level = onDemand ? modes.indexOf("gated") : modes.indexOf(settings.mode);
   const gated = requiresCheckpoint(settings.mode);
+  const triggers = new Set(triggerSkills);
+  pi.on("resources_discover", () => ({
+    skillPaths: [bundledSkillPath],
+  }));
   let guidedModel: string | undefined;
-  if (settings.deepseekGuide) pi.on("before_agent_start", ({ systemPromptOptions: opts }, ctx) => {
+  if (onDemand || settings.deepseekGuide) pi.on("before_agent_start", (event, ctx) => {
+    if (onDemand && typeof event.prompt === "string" && matchSkillBlock(event.prompt, triggers)) {
+      state.arm();
+    }
+    if (!settings.deepseekGuide) return;
+    const opts = event.systemPromptOptions;
     guidedModel = undefined;
     const id = opts.model?.id ?? ctx.model?.id;
     if (!id || !/(^|\/)deepseek-v4\.1-flash(-|$)/i.test(id)) return;
@@ -348,9 +441,9 @@ export function installInvestigation(pi: ExtensionAPI) {
   });
   let store: ReturnType<typeof repository>;
   let refresh: (() => void) | undefined;
-  let state = tracker(level, checkpointTokens, enforceTokens);
+  let state = tracker(level, checkpointTokens, enforceTokens, gated, onDemand, triggerSkills);
   function restore(_: unknown, ctx: ExtensionContext) {
-    state = tracker(level, checkpointTokens, enforceTokens);
+    state = tracker(level, checkpointTokens, enforceTokens, gated, onDemand, triggerSkills);
     if (policy === "off") return;
     replayBranch(state, ctx.sessionManager.getBranch());
   }
@@ -383,7 +476,10 @@ export function installInvestigation(pi: ExtensionAPI) {
     label: "Investigation",
     // Pi must apply the checkpoint result before it checks later calls in this batch.
     executionMode: gated ? "sequential" : undefined,
-    promptGuidelines: ["On investigations, save expected vs actual behavior with investigation before reading code. Update when evidence changes. Keep notes in the tool.",
+    promptGuidelines: onDemand ? [] : [
+      gated
+        ? "On investigations, save expected vs actual behavior with investigation first (list it first if batching initial read/grep calls). Update when evidence changes. Keep notes in the tool. Once a hypothesis is confirmed against the exact code path, move directly to the minimal fix instead of exploring unrelated subsystems."
+        : "On investigations, save expected vs actual behavior with investigation early (you can batch it with your first read/grep/symbol calls). Update when evidence changes and batch updates with reads when convenient. Keep notes in the tool. Once a hypothesis is confirmed against the exact code path, move directly to the minimal fix instead of exploring unrelated subsystems.",
       ...(level >= 1 ? ["During investigations, update investigation at least every 10 tool calls. Count each call in a parallel batch."] : []),
     ],
     description: (settings.mode === "strict"
@@ -414,7 +510,7 @@ export function installInvestigation(pi: ExtensionAPI) {
       const warnings = changed && settings.checkReferences && update.facts
         ? await checkReferences(ctx.cwd, update.facts) : [];
       const caution = warnings.length ? " Verify these references before relying on them. " + warnings.join(". ") : "";
-      const status = "Checkpoint saved." + prompt + caution;
+      const status = "Checkpoint saved." + (onDemand ? "" : prompt) + caution;
       if (changed && policy === "off") state.checkpoint(update);
       return {
         content: [{ type: "text", text: (changed ? status : format(snapshot) || "No checkpoint yet.") + feedback }],
@@ -476,19 +572,32 @@ export function installInvestigation(pi: ExtensionAPI) {
     if (reason) return { block: true, reason };
   });
   pi.registerCommand("investigation", {
-    description: "View live checkpoints, tool activity and notes. Options: summary, history [page], export, review (one model request).",
+    description: "View live checkpoints, tool activity and notes. Options: on, off, summary, history [page], export, review (one model request).",
     handler: async (args, ctx) => {
       const storage = store ? "repo" : policy === "off" ? "off" : "session";
-      if (!args.trim() && ctx.mode === "tui") {
+      const sub = args.trim();
+      if (sub === "off") {
+        state.disarm();
+        if (policy !== "off") pi.appendEntry(controlType, { armed: false });
+        refresh?.();
+        return ctx.ui.notify("Investigation checkpoints and gating disabled for this session. Use /investigation on to re-enable.", "info");
+      }
+      if (sub === "on") {
+        state.arm(true);
+        if (policy !== "off") pi.appendEntry(controlType, { armed: true });
+        refresh?.();
+        return ctx.ui.notify("Investigation checkpoints and gating enabled for this session.", "info");
+      }
+      if (!sub && ctx.mode === "tui") {
         return showDashboard(ctx, () => state, storage, render => { refresh = render; });
       }
-      if (!args.trim() || args.trim() === "summary") return ctx.ui.notify(storage + " | " + state.summary(), "info");
-      if (args.trim() === "review") {
+      if (!sub || sub === "summary") return ctx.ui.notify(storage + " | " + state.summary(), "info");
+      if (sub === "review") {
         if (reviewing) return ctx.ui.notify("A review is already in progress.", "warning");
         await requestReview(ctx);
         return;
       }
-      const history = /^history(?:\s+(\d+))?$/.exec(args.trim());
+      const history = /^history(?:\s+(\d+))?$/.exec(sub);
       if (history) {
         try {
           return ctx.ui.notify(state.log.page(Number(history[1] ?? 1)), "info");
@@ -496,7 +605,7 @@ export function installInvestigation(pi: ExtensionAPI) {
           return ctx.ui.notify(String(error), "warning");
         }
       }
-      if (args.trim() !== "export") return ctx.ui.notify("Use /investigation [summary|history [page]|export|review].", "warning");
+      if (sub !== "export") return ctx.ui.notify("Use /investigation [on|off|summary|history [page]|export|review].", "warning");
       const dir = join(getAgentDir(), "investigation-exports");
       const path = join(dir, randomUUID() + ".json");
       const report = { version: 1, storage, sessionId: ctx.sessionManager.getSessionId(), ...state.metrics() };

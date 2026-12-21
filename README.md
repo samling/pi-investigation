@@ -455,6 +455,24 @@ Use independent worker transcripts. A fork that copies earlier messages can coun
 
 The extension flags repeated output only when the matches cover at least half the output and approximately 256 tokens or more.
 
+## Skill mode and opt-out
+
+Set `"mode": "skill"` in `~/.pi/agent/investigation.json` (or `PI_WORKING_METHOD=skill`) to keep checkpoints and gating dormant during normal chat and feature coding, and arm `gated` mode automatically when a debugging investigation starts:
+
+```json
+{
+  "mode": "skill",
+  "storage": "repo",
+  "checkpointTokens": 10000,
+  "enforceTokens": 24000
+}
+```
+
+- The extension bundles `skills/investigate/SKILL.md` and exposes it to Pi via `resources_discover` (no external skill plugins required).
+- `gated` mode arms automatically when the model reads `investigate/SKILL.md`, when you invoke `/skill:investigate`, or when `investigation` is called directly. Configure additional trigger skill names with `triggerSkills` or `PI_INVESTIGATION_TRIGGER_SKILLS`.
+- Use `/investigation off` to disarm reminders and gating for the rest of the session (persisted across resume/branching without touching the KV cache), or `/investigation on` to arm manually.
+- Override thresholds per session with `PI_INVESTIGATION_CHECKPOINT_TOKENS` and `PI_INVESTIGATION_ENFORCE_TOKENS`.
+
 ## Run the local checks
 
 Use Node.js 24 or later. Make sure Git is available.

@@ -1,13 +1,22 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-export const modes = ["checkpoint", "nudge", "recap", "investigate", "gated", "strict"];
+export const modes = ["checkpoint", "nudge", "recap", "investigate", "gated", "strict", "skill"];
 
 export function requiresCheckpoint(mode: string) {
-  return mode === "gated" || mode === "strict";
+  return mode === "gated" || mode === "strict" || mode === "skill";
 }
 
-const defaults = { mode: "off", storage: "repo", deepseekGuide: false, checkReferences: false, autoReview: false, checkpointTokens: 8000, enforceTokens: 24000 };
+const defaults = {
+  mode: "off",
+  storage: "repo",
+  deepseekGuide: false,
+  checkReferences: false,
+  autoReview: false,
+  checkpointTokens: 8000,
+  enforceTokens: 24000,
+  triggerSkills: ["investigate"] as string[],
+};
 
 function readSettings(path: string) {
   let raw: string;
@@ -54,10 +63,33 @@ export function loadSettings(agentDir: string, env = process.env) {
   if (!["repo", "session", "off"].includes(storage)) {
     throw new Error(env.PI_INVESTIGATION_STORAGE === undefined ? `Invalid storage in ${path}` : "Invalid PI_INVESTIGATION_STORAGE");
   }
-  for (const key of ["checkpointTokens", "enforceTokens"] as const) {
-    if (!Number.isSafeInteger(settings[key]) || settings[key] <= 0) {
+  let checkpointTokens = settings.checkpointTokens;
+  if (env.PI_INVESTIGATION_CHECKPOINT_TOKENS !== undefined) {
+    const parsed = Number(env.PI_INVESTIGATION_CHECKPOINT_TOKENS);
+    if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+      throw new Error("Expected a positive integer for PI_INVESTIGATION_CHECKPOINT_TOKENS");
+    }
+    checkpointTokens = parsed;
+  }
+  let enforceTokens = settings.enforceTokens;
+  if (env.PI_INVESTIGATION_ENFORCE_TOKENS !== undefined) {
+    const parsed = Number(env.PI_INVESTIGATION_ENFORCE_TOKENS);
+    if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+      throw new Error("Expected a positive integer for PI_INVESTIGATION_ENFORCE_TOKENS");
+    }
+    enforceTokens = parsed;
+  }
+  for (const [key, val] of [["checkpointTokens", checkpointTokens], ["enforceTokens", enforceTokens]] as const) {
+    if (!Number.isSafeInteger(val) || val <= 0) {
       throw new Error(`Expected a positive integer for ${key} in ${path}`);
     }
   }
-  return { ...settings, mode, storage, deepseekGuide, checkReferences, autoReview };
+  let triggerSkills = settings.triggerSkills;
+  if (env.PI_INVESTIGATION_TRIGGER_SKILLS !== undefined) {
+    triggerSkills = env.PI_INVESTIGATION_TRIGGER_SKILLS.split(",").map(s => s.trim()).filter(Boolean);
+  }
+  if (!Array.isArray(triggerSkills) || !triggerSkills.length || triggerSkills.some(s => typeof s !== "string" || !s.trim())) {
+    throw new Error(`Expected a non-empty string array for triggerSkills in ${path}`);
+  }
+  return { ...settings, mode, storage, checkpointTokens, enforceTokens, triggerSkills, deepseekGuide, checkReferences, autoReview };
 }
