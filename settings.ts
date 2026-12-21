@@ -10,7 +10,6 @@ export function requiresCheckpoint(mode: string) {
 const defaults = {
   mode: "off",
   storage: "repo",
-  deepseekGuide: false,
   checkReferences: false,
   autoReview: false,
   checkpointTokens: 8000,
@@ -52,14 +51,13 @@ export function loadSettings(agentDir: string, env = process.env) {
   const mode = method ?? settings.mode;
   if (mode === "off") return;
   if (!modes.includes(mode)) throw new Error(`Invalid mode in ${path}`);
-  function flag(key: "checkReferences" | "deepseekGuide" | "autoReview", name: string) {
+  function flag(key: "checkReferences" | "autoReview", name: string) {
     if (typeof settings[key] !== "boolean") throw new Error(`Expected a boolean for ${key} in ${path}`);
     const value = env[name];
     if (value === undefined) return settings[key];
     if (value !== "1" && value !== "0") throw new Error(`Set ${name} to 1 or 0.`);
     return value === "1";
   }
-  const deepseekGuide = flag("deepseekGuide", "PI_INVESTIGATION_DEEPSEEK_GUIDE");
   const autoReview = flag("autoReview", "PI_INVESTIGATION_AUTO_REVIEW");
   const checkReferences = flag("checkReferences", "PI_INVESTIGATION_CHECK_REFERENCES");
   const storage = env.PI_INVESTIGATION_STORAGE ?? settings.storage;
@@ -123,5 +121,5 @@ export function loadSettings(agentDir: string, env = process.env) {
   if (!Array.isArray(triggerSkills) || !triggerSkills.length || triggerSkills.some(s => typeof s !== "string" || !s.trim())) {
     throw new Error(`Expected a non-empty string array for triggerSkills in ${path}`);
   }
-  return { ...settings, mode, storage, checkpointTokens, enforceTokens, decisionCheckpoints, decisionTokens, decisionMinTokens, triggerSkills, deepseekGuide, checkReferences, autoReview };
+  return { ...settings, mode, storage, checkpointTokens, enforceTokens, decisionCheckpoints, decisionTokens, decisionMinTokens, triggerSkills, checkReferences, autoReview };
 }

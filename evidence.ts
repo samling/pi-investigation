@@ -48,7 +48,7 @@ export function evidence() {
   let evidenceSinceHypothesis = false;
   let explored = false;
 
-  function prepare(args: Update, { strict = false, requireReview = false } = {}) {
+  function prepare(args: Update, { strict = false } = {}) {
     const next = { ...notes };
     for (const key of fields) {
       const value = args[key]?.trim();
@@ -96,17 +96,8 @@ export function evidence() {
     const closing = changed && !refining;
     const newEvidence = next.facts !== notes.facts || next.ruledOut !== notes.ruledOut;
     const lacksEvidence = refining && !newEvidence && !evidenceSinceHypothesis;
-    if (requireReview && lacksEvidence) {
-      throw new Error("No changes saved. Include a new observation in facts (file:line) or an exclusion in ruledOut. " +
-        "If evidence is unchanged, omit hypothesis and hypothesisAction. Give one test in next.");
-    }
-    if (closing && (strict || requireReview)) {
-      if (requireReview && next.hypothesis && !action) {
-        throw new Error('No changes saved. For the same cause, retry with hypothesisAction="refine". ' +
-          'For a new cause, use hypothesisAction="replace" with outcome and reason for the old cause. ' +
-          'If the alternative is untested, omit hypothesis and add it to questions.');
-      }
-      if (args.reviewId !== undefined && (requireReview || args.reviewId !== history.length + 1)) {
+    if (closing && strict) {
+      if (args.reviewId !== undefined && args.reviewId !== history.length + 1) {
         throw new Error("Review older hypotheses separately. Omit reviewId when replacing the current hypothesis.");
       }
       if (!args.outcome || !args.reason?.trim()) {

@@ -58,11 +58,11 @@ Outside the terminal interface, `/investigation` returns the same text summary.
 
 ## Check a stalled investigation
 
-In `investigate`, `gated` and `strict` modes, Pi checks for 48,000 estimated tokens without a hypothesis decision or a new exclusion.
-If a hypothesis is active, Pi asks the agent once to compare it with contrary evidence.
-If the agent has facts but has never proposed a cause, Pi asks for a testable cause or the missing evidence.
-A decision or a new exclusion starts a new interval. A refinement alone does not restart the interval.
-The reminder cannot decide whether a claim is true.
+In `investigate`, `gated`, `strict` and `skill` modes, Pi tracks tokens spent without a hypothesis decision or a new exclusion:
+
+- **Repeatable stall prompt (every 48,000 / +64,000 tokens):** If a hypothesis is active, Pi prompts the agent to compare it against verified `file:line` evidence and any contrary evidence—resolving it as `supported` and editing if confirmed, or replacing it as `contradicted` if disproved. If the agent has facts but no hypothesis yet, Pi asks for a testable cause or missing evidence.
+- **Hard decision gate (`gated`, `strict` and `skill` modes):** Once total armed investigation tokens reach `decisionMinTokens` (default `100,000`) and the same unresolved hypothesis persists across `decisionCheckpoints` (default `4`) and `decisionTokens` (default `48,000`) without an edit, Pi blocks further read/search/bash calls (never blocking `investigation`, `edit` or `write`) until the agent either resolves the hypothesis (`supported`) and edits, replaces it (`contradicted`) with disproving evidence, or names a single blocking unknown in `insufficientEvidence` (bounded grace window).
+- **Post-resolve lock:** After the agent resolves a hypothesis as `supported` past `decisionMinTokens`, Pi allows a small window (`4,000` tokens) to inspect target lines and then blocks further search loops until `edit`/`write` or a final answer. Plain hypothesis re-opens do not clear this lock.
 
 ### Enable automatic review
 
@@ -113,9 +113,12 @@ Each environment variable overrides only its corresponding setting.
 | `storage` | `repo` | `PI_INVESTIGATION_STORAGE` |
 | `autoReview` | `false` | `PI_INVESTIGATION_AUTO_REVIEW` (1 or 0) |
 | `checkReferences` | `false` | `PI_INVESTIGATION_CHECK_REFERENCES` (1 or 0) |
-| `deepseekGuide` | `false` | `PI_INVESTIGATION_DEEPSEEK_GUIDE` (1 or 0) |
-| `checkpointTokens` | 8,000 | File only |
-| `enforceTokens` | 24,000 | File only |
+| `checkpointTokens` | 8,000 | `PI_INVESTIGATION_CHECKPOINT_TOKENS` |
+| `enforceTokens` | 24,000 | `PI_INVESTIGATION_ENFORCE_TOKENS` |
+| `decisionCheckpoints` | 4 | `PI_INVESTIGATION_DECISION_CHECKPOINTS` (`0` disables) |
+| `decisionTokens` | 48,000 | `PI_INVESTIGATION_DECISION_TOKENS` (`0` disables) |
+| `decisionMinTokens` | 100,000 | `PI_INVESTIGATION_DECISION_MIN_TOKENS` |
+| `triggerSkills` | `["investigate"]` | `PI_INVESTIGATION_TRIGGER_SKILLS` (comma-separated) |
 
 ### Check source references
 
@@ -125,43 +128,10 @@ For a line with one reference, it also looks for the first snake_case identifier
 A warning can indicate an abbreviated path or an indirect reference. Check the source before you rely on the claim.
 The tool returns up to three warnings and saves the checkpoint. A matching reference cannot establish that a claim is true.
 
-### DeepSeek guidance
-
-Set `"deepseekGuide": true` to add checkpoint instructions for DeepSeek V4.1 Flash.
-The model ID must start with `deepseek-v4.1-flash` after any provider prefix. A suffix can start with a hyphen.
-Pi adds the guide only when the investigation tool is available to the model.
-It asks the model to record the objective before it searches and to save a cause before it tests that cause.
-The guide asks the model to keep competing causes in `questions` and specify a check that distinguishes them in `next`.
-It does not enforce the order of searches.
-
-To try the guide for one session, select a matching model and run the following command.
-
-```sh
-PI_INVESTIGATION_DEEPSEEK_GUIDE=1 PI_WORKING_METHOD=gated PI_INVESTIGATION_STORAGE=session pi
-```
-
-With the guide active in `gated` or `strict` mode, a change to an active hypothesis requires an explicit action.
-
-- Use `refine` for more detail about the same cause. Record a new fact or exclusion before or with the refinement.
-- Use `replace` for a different cause. Give the outcome and reason for the old cause in the same call.
-- Use `resolve` to close a cause with evidence. Omit the hypothesis text.
-
-A refinement needs a distinct line in `facts` or `ruledOut` since the last change to the hypothesis.
-The same evidence cannot justify two consecutive refinements.
-For an active hypothesis, the guide also accepts the explicit prefix `refine: ` on a single line of hypothesis text.
-The tool reports the correction and checks the evidence before it saves the revision.
-When a check adds no evidence, omit `hypothesis` and `hypothesisAction`. Record the next check in `next`.
-The extension compares trimmed lines. It cannot tell whether a new line supports the explanation.
-
-If the evidence is inconclusive, a replacement can use `unresolved` with a reason that identifies the missing evidence.
-Clearing the hypothesis with `insufficientEvidence` also requires an outcome and reason.
-The extension rejects incomplete updates. The previous checkpoint and token count stay in effect.
-These checks apply to new calls. Pi can still replay earlier checkpoints.
-
-Use positive integers for both token counts.
+Use positive integers for `checkpointTokens` and `enforceTokens`, and non-negative integers for the decision-gate thresholds (`0` disables the decision gate).
 The extension uses `checkpointTokens` as the reminder interval.
 It uses stronger wording at twice that interval.
-The `gated` and `strict` modes use `enforceTokens` to block other tools.
+The `gated`, `strict` and `skill` modes use `enforceTokens` to block other tools when notes go stale.
 
 Use `PI_WORKING_METHOD=off pi` to disable the extension for one run.
 With `storage` set to `off`, the extension still tracks notes in memory if you select an active mode.
@@ -176,8 +146,9 @@ Select a mode in the file or with `PI_WORKING_METHOD`. Each mode includes all fe
 | `nudge` | It adds a reminder after approximately 8,000 new tokens and a stronger reminder at 16,000. |
 | `recap` | It includes a recap in the first scheduled reminder after each save. |
 | `investigate` | It flags repeated output from `read` and `bash`. |
-| `gated` | It blocks other tools after approximately 24,000 tokens without a change to the notes. Hypotheses are optional. The DeepSeek guide can require reviews. |
+| `gated` | It blocks other tools after approximately 24,000 tokens without a change to the notes, and enforces the decision gate once a hypothesis persists past `decisionMinTokens`. |
 | `strict` | It also checks for a hypothesis or an evidence gap, a next check and a review of each hypothesis the agent replaces or clears. |
+| `skill` | Dormant by default; arms `gated` mode automatically when `investigate/SKILL.md` is read, `/skill:investigate` is invoked, or `investigation` is called directly. |
 
 In `nudge`, `recap`, `investigate`, `gated` and `strict` modes, Pi asks the agent to update its notes at least every 10 tool calls.
 Each call in a parallel batch counts separately. The call count does not trigger reminders or blocks.
@@ -253,7 +224,7 @@ The extension keeps the previous text in the history without opening a review.
 ```
 
 Use `replace` for a different explanation. The previous hypothesis and all its revisions share one review ID.
-Outside guided `gated` and `strict` sessions, changed hypothesis text without an action counts as a replacement.
+Outside `strict` sessions, changed hypothesis text without an action counts as a replacement.
 
 Use `resolve` to close the active hypothesis without proposing another explanation.
 Supply `supported` or `contradicted` and the evidence for that outcome.
@@ -290,7 +261,7 @@ It checks for nonempty fields. It cannot assess the quality of the explanation o
 
 ### Review a previous hypothesis
 
-Strict mode and gated mode with the DeepSeek guide require a review when the agent replaces or clears a hypothesis.
+Strict mode requires a review when the agent replaces or clears a hypothesis.
 The same call must include an outcome and a reason for the previous hypothesis.
 If either field is missing, the extension rejects the entire update.
 The first hypothesis needs no review.

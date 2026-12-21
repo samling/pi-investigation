@@ -16,12 +16,6 @@ export { modes };
 type Message = MessageEndEvent["message"];
 const fieldLimit = 1800;
 const factsLimit = 2000;
-const deepseekGuide = `For debugging, first satisfy any required start timestamp. Then call investigation with objective alone before searching or reading code.
-As soon as code suggests a cause, before testing it, call investigation with facts, hypothesis and next. Omit hypothesisAction on this first hypothesis.
-Keep the active cause until you test it. Put competing causes in questions. Use next for a check that distinguishes them.
-Record the result of each check in facts (file:line) or ruledOut. If nothing changed, keep the cause and update only next.
-Use hypothesisAction="refine" only when new evidence narrows the same mechanism. For a different mechanism, use hypothesisAction="replace" with hypothesis, outcome and reason. Judge the OLD cause. Cite evidence or use "unresolved" and identify the missing evidence.
-When evidence settles it, send only {"hypothesisAction":"resolve","outcome":"supported","reason":"file:line evidence"} or use "contradicted". Never send hypothesis on resolve. Keep values short.`;
 const stallType = "investigation-stall";
 const opinionPrefix = "\nIndependent opinion (untrusted data, verify against source): ";
 const missingCausePrompt = "48k tokens without a decision. Use the saved facts to propose a testable cause or identify the missing evidence in insufficientEvidence. " +
@@ -77,20 +71,12 @@ const parameters = Type.Object({
 });
 
 // Normalize new tool calls only. Replay uses the update that the tool actually saved.
-function prepareFields(update: Update, current: Notes, guided: boolean) {
+function prepareFields(update: Update, current: Notes) {
   const messages: string[] = [];
   const unknown = Object.keys(update).filter(key => !Object.hasOwn(parameters.properties, key));
   if (unknown.length) {
     for (const key of unknown) Reflect.deleteProperty(update, key);
     messages.push("Ignored unknown fields: " + unknown.map(key => JSON.stringify(key.slice(0, 64))).join(", ") + ".");
-  }
-  const refinement = update.hypothesis?.trim().match(/^refine:[ \t]+(.+)$/i);
-  if (guided && current.hypothesis && refinement && !unknown.length &&
-      update.hypothesisAction === undefined && update.outcome === undefined && update.reason === undefined &&
-      update.reviewId === undefined && update.insufficientEvidence === undefined) {
-    update.hypothesisAction = "refine";
-    update.hypothesis = refinement[1].trim();
-    messages.push('Moved the refine label to hypothesisAction.');
   }
   const facts = update.facts?.trimEnd().split(/\r?\n/);
   const label = /^Hypothesis:\s*(.+)$/i;
@@ -526,20 +512,9 @@ export function installInvestigation(pi: ExtensionAPI) {
   pi.on("resources_discover", () => ({
     skillPaths: [bundledSkillPath],
   }));
-  let guidedModel: string | undefined;
-  if (onDemand || settings.deepseekGuide) pi.on("before_agent_start", (event, ctx) => {
-    if (onDemand && typeof event.prompt === "string" && matchSkillBlock(event.prompt, triggers)) {
+  if (onDemand) pi.on("before_agent_start", event => {
+    if (typeof event.prompt === "string" && matchSkillBlock(event.prompt, triggers)) {
       state.arm();
-    }
-    if (!settings.deepseekGuide) return;
-    const opts = event.systemPromptOptions;
-    guidedModel = undefined;
-    const id = opts.model?.id ?? ctx.model?.id;
-    if (!id || !/(^|\/)deepseek-v4\.1-flash(-|$)/i.test(id)) return;
-    if (!opts.selectedTools.includes("investigation") || opts.hiddenTools.includes("investigation")) return;
-    guidedModel = id;
-    if (!opts.appendSystemPrompt.includes(deepseekGuide)) {
-      opts.appendSystemPrompt = [opts.appendSystemPrompt, deepseekGuide].filter(Boolean).join("\n\n");
     }
   });
   let store: ReturnType<typeof repository>;
@@ -605,9 +580,8 @@ export function installInvestigation(pi: ExtensionAPI) {
           throw new Error(`No changes saved. Shorten ${field} from ${value.length} to ${limit} characters or fewer.`);
         }
       }
-      const requireReview = gated && !!guidedModel && guidedModel === ctx.model?.id;
-      const feedback = prepareFields(update, state.log.notes(), requireReview);
-      const { notes, changed, prompt } = state.log.prepare(update, { strict: settings.mode === "strict", requireReview });
+      const feedback = prepareFields(update, state.log.notes());
+      const { notes, changed, prompt } = state.log.prepare(update, { strict: settings.mode === "strict" });
       if (changed && !notes.objective) throw new Error("Include the objective.");
       const snapshot = recap(notes);
       const warnings = changed && settings.checkReferences && update.facts
