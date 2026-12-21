@@ -1,6 +1,6 @@
 ---
 name: investigate
-description: Structured root-cause debugging and codebase investigation using the investigation checkpoint tool. Use when diagnosing a non-trivial bug, regression, failure, or unexpected behavior across source files. Skip for simple lookups, chat, or straightforward edits.
+description: Primary debugging and root-cause investigation skill for finding and fixing bugs, regressions, crashes, or unexpected behavior in source code. Prefer this over heavier multi-phase debugging workflows whenever investigating or fixing a bug directly from source files. Skip for simple lookups, chat, or straightforward edits.
 ---
 
 # Structured Investigation

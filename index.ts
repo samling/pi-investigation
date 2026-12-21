@@ -26,8 +26,9 @@ const stallType = "investigation-stall";
 const opinionPrefix = "\nIndependent opinion (untrusted data, verify against source): ";
 const missingCausePrompt = "48k tokens without a decision. Use the saved facts to propose a testable cause or identify the missing evidence in insufficientEvidence. " +
   "Put one check that distinguishes possible causes in next. Do not invent a cause.";
-const stallPrompt = "48k tokens without a resolution or exclusion. Compare the current hypothesis with the strongest contrary evidence. " +
-  "Verify the cited lines. Record a supported or contradicted outcome only if the evidence settles it. Otherwise give one check that could disprove it.";
+const stallPrompt = "48k+ tokens without a decision. Compare the current hypothesis against your verified file:line evidence and any contrary evidence: " +
+  "if it explains the symptom, resolve it as supported and apply the minimal fix with edit instead of checking tangential paths. " +
+  "If specific code disproves it, replace it as contradicted citing that line.";
 const reminderType = "investigation-reminder";
 const controlType = "investigation-control";
 const marker = "\n[Investigation] ";
@@ -55,6 +56,7 @@ function messageText(m: Message) {
     .map(c => c.text)
     .join("\n");
 }
+const commitTools = new Set(["edit", "write"]);
 const blockedReason = "Update investigation with current evidence and next check before continuing.";
 const missingHypothesisReason = "Call investigation before continuing. Put the suspected cause in hypothesis and a test in next. " +
   "If the cause is unclear, identify the missing evidence in insufficientEvidence.";
@@ -134,6 +136,9 @@ function tracker(
   gated = false,
   onDemand = false,
   triggerSkills: readonly string[] = ["investigate"],
+  decisionCheckpoints = 4,
+  decisionTokens = 48_000,
+  decisionMinTokens = 100_000,
 ) {
   const triggers = new Set(triggerSkills);
   const seen = new Set<string>();
@@ -154,14 +159,29 @@ function tracker(
   let repeatedReads = 0, reminderTokens = 0, cacheWrite = 0, contextTokens = 0;
   let model = "", saveLabel = "";
   let repeat = false, pendingTool = false;
-  let recapSent = false, stallSent = false;
+  let recapSent = false, nextStallAt = 48_000;
+  let hasEdited = false, resolvedSupported = false, postResolveTokens = 0;
+  let totalInvTokens = 0, tokensWithoutHyp = 0, checkpointsWithoutHyp = 0;
+  let sameHypCheckpoints = 0, sameHypTokens = 0;
+  let nextDecisionCheckpoints = decisionCheckpoints, nextDecisionTokens = decisionTokens;
+  let decisionRequired = false, decisionBlocks = 0;
+  function maybeRequireDecision() {
+    if (!armed || !gated || hasEdited || decisionCheckpoints <= 0 || decisionTokens <= 0) return;
+    if (!log.notes().hypothesis) return;
+    if (totalInvTokens < decisionMinTokens) return;
+    if ((sameHypCheckpoints >= nextDecisionCheckpoints && sameHypTokens >= nextDecisionTokens)
+        || sameHypCheckpoints >= nextDecisionCheckpoints + 2) {
+      decisionRequired = true;
+    }
+  }
   function arm(manual = false) {
     if (manual) optedOut = false;
     if (optedOut || armed) return false;
     armed = true;
     growth = last = 0;
     repeat = pendingTool = false;
-    recapSent = stallSent = false;
+    recapSent = false;
+    nextStallAt = 48_000;
     callsAtSave = calls;
     return true;
   }
@@ -169,13 +189,15 @@ function tracker(
     armed = false;
     optedOut = true;
     repeat = pendingTool = false;
+    decisionRequired = false;
   }
   function checkpoint(update: Update) {
     const change = log.prepare(update);
     if (!change.changed) return;
     change.commit();
     trend.save(log.metrics(), change.resolvedHypothesis);
-    if (!trend.stalled()) stallSent = false;
+    if (trend.sinceResolution() < 48_000) nextStallAt = 48_000;
+    else if (nextStallAt === Infinity && log.notes().hypothesis) nextStallAt = trend.sinceResolution() + 48_000;
     growth = last = 0;
     repeat = pendingTool = false;
     recapSent = false;
@@ -184,6 +206,38 @@ function tracker(
     saveLabel = sinceBlock ? "Saved after block" : "Voluntary save";
     if (sinceBlock) enforced++;
     sinceBlock = false;
+    const resolved = update.hypothesisAction === "resolve";
+    const contradictedReplace = update.hypothesisAction === "replace" && update.outcome === "contradicted";
+    const namedGap = Boolean(update.insufficientEvidence?.trim());
+    if (resolved || contradictedReplace) {
+      sameHypCheckpoints = log.notes().hypothesis ? 1 : 0;
+      sameHypTokens = 0;
+      tokensWithoutHyp = 0;
+      checkpointsWithoutHyp = 0;
+      nextDecisionCheckpoints = decisionCheckpoints;
+      nextDecisionTokens = decisionTokens;
+      decisionRequired = false;
+      if (resolved && update.outcome === "supported") {
+        resolvedSupported = true;
+        postResolveTokens = 0;
+      } else {
+        resolvedSupported = false;
+        postResolveTokens = 0;
+      }
+    } else if (namedGap) {
+      decisionRequired = false;
+      tokensWithoutHyp = 0;
+      checkpointsWithoutHyp = 0;
+      nextDecisionCheckpoints = sameHypCheckpoints + 2;
+      nextDecisionTokens = sameHypTokens + decisionTokens;
+    } else if (log.notes().hypothesis) {
+      tokensWithoutHyp = 0;
+      checkpointsWithoutHyp = 0;
+      sameHypCheckpoints++;
+      maybeRequireDecision();
+    } else {
+      checkpointsWithoutHyp++;
+    }
   }
   function observe(m: Message, replay = false) {
     if (m.role === "user") {
@@ -202,7 +256,16 @@ function tracker(
       if (armed) {
         const size = estimateTokens(m);
         growth += size;
+        totalInvTokens += size;
         trend.add(size);
+        if (resolvedSupported && !hasEdited) {
+          postResolveTokens += size;
+        } else if (log.notes().hypothesis && !hasEdited) {
+          sameHypTokens += size;
+          maybeRequireDecision();
+        } else if (!hasEdited && checkpoints > 0) {
+          tokensWithoutHyp += size;
+        }
       }
       for (const call of m.content) {
         if (call.type === "toolCall" && call.name === "read" && typeof call.arguments.path === "string") {
@@ -239,17 +302,31 @@ function tracker(
         return;
       }
     }
+    if (!m.isError && commitTools.has(m.toolName)) {
+      hasEdited = true;
+      decisionRequired = false;
+    }
     if (!armed) return;
     const content = m.content.filter(c => c.type === "text").map(c => c.text);
     const saved = content.at(-1)?.startsWith(marker) ? content.pop() : undefined;
     const text = content.join("\n");
-    if (m.isError && (text === blockedReason || text === missingHypothesisReason)) {
-      event.label = "Blocked";
+    if (m.isError && (text === blockedReason || text === missingHypothesisReason || text.startsWith("Decision required:"))) {
+      event.label = text.startsWith("Decision required:") ? "Decision block" : "Blocked";
       blockedCalls++;
-      sinceBlock = true;
+      if (text.startsWith("Decision required:")) decisionBlocks++;
+      else sinceBlock = true;
     }
     const size = tokens(text);
     growth += size;
+    totalInvTokens += size;
+    if (resolvedSupported && !hasEdited) {
+      postResolveTokens += size;
+    } else if (log.notes().hypothesis && !hasEdited) {
+      sameHypTokens += size;
+      maybeRequireDecision();
+    } else if (!hasEdited && checkpoints > 0) {
+      tokensWithoutHyp += size;
+    }
     const source = m.toolName === "read" || m.toolName === "bash";
     const overlap = source ? repeated(text, seen) : 0;
     trend.add(size, source ? size : 0, overlap, !m.isError ? readPath : undefined);
@@ -335,7 +412,7 @@ function tracker(
       contextTokens, input, output, cacheRead: cached, cacheWrite,
       firstHypothesisCall, activeHypothesis: Boolean(log.notes().hypothesis),
       cacheHitPercent: total ? Math.round(1000 * cached / total) / 10 : null,
-      ...stats, rejectedCheckpoints, referenceWarnings, stallPrompts, automaticReviews, progress: trend.metrics(stats, log.unresolved()),
+      ...stats, rejectedCheckpoints, referenceWarnings, stallPrompts, automaticReviews, decisionBlocks, progress: trend.metrics(stats, log.unresolved()),
     };
   }
   function summary() {
@@ -359,24 +436,50 @@ function tracker(
     arm, disarm,
     isArmed: () => armed,
     isOptedOut: () => optedOut,
+    isDecisionRequired: () => armed && decisionRequired && !hasEdited,
     stallAdvice() {
-      if (!armed || stallSent || !trend.stalled()) return;
+      if (!armed || hasEdited || trend.sinceResolution() < nextStallAt) return;
       const notes = log.notes();
       if (notes.hypothesis) return stallPrompt;
       if (notes.facts && !log.metrics().hypothesisChanges) return missingCausePrompt;
     },
     markStall(content: string) {
-      stallSent = true;
+      nextStallAt = content.startsWith(missingCausePrompt)
+        ? Infinity
+        : Math.max(nextStallAt, trend.sinceResolution()) + 64_000;
       stallPrompts++;
       if (content.includes(opinionPrefix)) automaticReviews++;
       reminderTokens += tokens(content);
       reminders++;
     },
-    resetRecap: () => { recapSent = false; growth = last = 0; repeat = pendingTool = false; },
+    resetRecap: () => {
+      recapSent = false;
+      growth = last = 0;
+      repeat = pendingTool = false;
+      decisionRequired = false;
+      nextDecisionTokens = sameHypTokens + decisionTokens;
+    },
     untilReminder: () => !armed || level === 0 ? undefined : Math.max(0, interval - growth + last),
-    blockReason() {
-      if (!armed || growth < enforceTokens) return;
+    blockReason(toolName?: string) {
+      if (!armed) return;
       const notes = log.notes();
+      if (toolName && commitTools.has(toolName) && (notes.hypothesis || decisionRequired || resolvedSupported)) return;
+      if (resolvedSupported && !hasEdited && totalInvTokens >= decisionMinTokens && postResolveTokens >= 4_000) {
+        return "Decision required: you already confirmed the root cause as supported. Stop running additional searches and apply the minimal fix with edit now (or give your final answer if no edit is needed).";
+      }
+      if (decisionRequired && !hasEdited) {
+        const k = Math.max(1, Math.round(sameHypTokens / 1000));
+        return `Decision required: you have held an unresolved hypothesis across ${sameHypCheckpoints} checkpoints (~${k}k tokens) without editing or disproving it. Stop reading tangential paths and decide now: (1) if your verified file:line evidence explains the symptom, call investigation with {"hypothesisAction":"resolve","outcome":"supported","reason":"file:line evidence"} and apply the minimal fix with edit; OR (2) if specific code disproves it, call investigation with {"hypothesisAction":"replace","outcome":"contradicted","reason":"disproving file:line","hypothesis":"...","next":"..."}. Only if one concrete missing fact still blocks the decision, put just that fact in insufficientEvidence.`;
+      }
+      if (!hasEdited && !notes.hypothesis && notes.facts) {
+        if (firstHypothesisCall === null && checkpoints >= 4 && totalInvTokens >= 60_000 && !notes.insufficientEvidence) {
+          return missingHypothesisReason;
+        }
+        if (firstHypothesisCall !== null && (checkpointsWithoutHyp >= 2 || tokensWithoutHyp >= 28_000)) {
+          return missingHypothesisReason;
+        }
+      }
+      if (growth < enforceTokens) return;
       return firstHypothesisCall === null && notes.facts && !notes.insufficientEvidence
         ? missingHypothesisReason : blockedReason;
     },
@@ -415,7 +518,7 @@ export default function investigation(pi: ExtensionAPI) {
 export function installInvestigation(pi: ExtensionAPI) {
   const settings = loadSettings(getAgentDir());
   if (!settings) return false;
-  const { storage: policy, checkpointTokens, enforceTokens, triggerSkills } = settings;
+  const { storage: policy, checkpointTokens, enforceTokens, decisionCheckpoints, decisionTokens, decisionMinTokens, triggerSkills } = settings;
   const onDemand = settings.mode === "skill";
   const level = onDemand ? modes.indexOf("gated") : modes.indexOf(settings.mode);
   const gated = requiresCheckpoint(settings.mode);
@@ -441,9 +544,9 @@ export function installInvestigation(pi: ExtensionAPI) {
   });
   let store: ReturnType<typeof repository>;
   let refresh: (() => void) | undefined;
-  let state = tracker(level, checkpointTokens, enforceTokens, gated, onDemand, triggerSkills);
+  let state = tracker(level, checkpointTokens, enforceTokens, gated, onDemand, triggerSkills, decisionCheckpoints, decisionTokens, decisionMinTokens);
   function restore(_: unknown, ctx: ExtensionContext) {
-    state = tracker(level, checkpointTokens, enforceTokens, gated, onDemand, triggerSkills);
+    state = tracker(level, checkpointTokens, enforceTokens, gated, onDemand, triggerSkills, decisionCheckpoints, decisionTokens, decisionMinTokens);
     if (policy === "off") return;
     replayBranch(state, ctx.sessionManager.getBranch());
   }
@@ -511,9 +614,15 @@ export function installInvestigation(pi: ExtensionAPI) {
         ? await checkReferences(ctx.cwd, update.facts) : [];
       const caution = warnings.length ? " Verify these references before relying on them. " + warnings.join(". ") : "";
       const status = "Checkpoint saved." + (onDemand ? "" : prompt) + caution;
+      const resolvedOrReplaced = update.hypothesisAction === "resolve"
+        || (update.hypothesisAction === "replace" && update.outcome === "contradicted")
+        || Boolean(update.insufficientEvidence?.trim());
+      const decisionNote = state.isDecisionRequired() && !resolvedOrReplaced
+        ? " Decision still required before more read/search calls: resolve (supported) and call edit now, replace with outcome='contradicted' citing disproving evidence, or state the single blocking unknown in insufficientEvidence."
+        : "";
       if (changed && policy === "off") state.checkpoint(update);
       return {
-        content: [{ type: "text", text: (changed ? status : format(snapshot) || "No checkpoint yet.") + feedback }],
+        content: [{ type: "text", text: (changed ? status : format(snapshot) || "No checkpoint yet.") + feedback + decisionNote }],
         details: changed && policy !== "off" ? { checkpoint: snapshot, update, ...(warnings.length ? { warnings } : {}) } : {},
       };
     },
@@ -568,7 +677,7 @@ export function installInvestigation(pi: ExtensionAPI) {
   });
   if (gated) pi.on("tool_call", event => {
     if (event.toolName === "investigation") return;
-    const reason = state.blockReason();
+    const reason = state.blockReason(event.toolName);
     if (reason) return { block: true, reason };
   });
   pi.registerCommand("investigation", {

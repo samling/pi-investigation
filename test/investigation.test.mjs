@@ -1310,3 +1310,88 @@ test("stalled evidence can receive a review before the first hypothesis", async 
   assert.match(first.content, /Check the render order/);
   assert.equal(stall(await finish(hooks, ctx)), undefined);
 });
+
+test("decision gate blocks exploration after sustained hypothesis without blocking edit and resets on contradicted replace", async () => {
+  writeFileSync(settingsPath, JSON.stringify({
+    mode: "skill", storage: "session", checkpointTokens: 1000, enforceTokens: 24000,
+    decisionCheckpoints: 3, decisionTokens: 4000, decisionMinTokens: 4000,
+  }));
+  const hooks = setup(undefined);
+  await save(hooks, { objective: "exp vs act", hypothesis: "cause A", next: "check 1" });
+  hooks.message_end({ message: { role: "toolResult", toolName: "read", content: [{ type: "text", text: "x".repeat(10000) }] } });
+  await save(hooks, { facts: "a.c:10", hypothesisAction: "refine", hypothesis: "cause A refined", next: "check 2" });
+  hooks.message_end({ message: { role: "toolResult", toolName: "read", content: [{ type: "text", text: "x".repeat(10000) }] } });
+  await save(hooks, { facts: "a.c:20", next: "check 3" });
+
+  const blk = hooks.tool_call({ toolName: "read", input: {} });
+  assert.equal(blk?.block, true);
+  assert.match(blk.reason, /^Decision required:/);
+  assert.equal(hooks.tool_call({ toolName: "edit", input: {} }), undefined);
+
+  const refineRes = await save(hooks, { facts: "a.c:30", hypothesisAction: "refine", hypothesis: "cause A again" });
+  assert.match(refineRes.message.content[0].text, /Decision still required/);
+  assert.equal(hooks.tool_call({ toolName: "grep", input: {} })?.block, true);
+
+  await save(hooks, { hypothesisAction: "replace", outcome: "contradicted", reason: "a.c:30 disproves A", hypothesis: "cause B", next: "check B" });
+  assert.equal(hooks.tool_call({ toolName: "read", input: {} }), undefined);
+});
+
+test("post-resolve lock prevents bypassing edit via plain hypothesis reopen and clears after edit", async () => {
+  writeFileSync(settingsPath, JSON.stringify({
+    mode: "skill", storage: "session", checkpointTokens: 1000, enforceTokens: 24000,
+    decisionCheckpoints: 3, decisionTokens: 4000, decisionMinTokens: 4000,
+  }));
+  const hooks = setup(undefined);
+  await save(hooks, { objective: "exp vs act", hypothesis: "cause A", next: "check" });
+  hooks.message_end({ message: { role: "toolResult", toolName: "read", content: [{ type: "text", text: "x".repeat(20000) }] } });
+  await save(hooks, { hypothesisAction: "resolve", outcome: "supported", reason: "a.c:10 confirmed" });
+  hooks.message_end({ message: { role: "toolResult", toolName: "read", content: [{ type: "text", text: "x".repeat(18000) }] } });
+
+  const blk = hooks.tool_call({ toolName: "read", input: {} });
+  assert.equal(blk?.block, true);
+  assert.match(blk.reason, /already confirmed the root cause as supported/);
+  assert.equal(hooks.tool_call({ toolName: "edit", input: {} }), undefined);
+
+  // Re-opening a plain hypothesis without contradicting must not bypass the post-resolve lock.
+  await save(hooks, { hypothesis: "refined cause A", next: "more checks" });
+  assert.equal(hooks.tool_call({ toolName: "bash", input: {} })?.block, true);
+
+  // A successful edit clears the lock permanently.
+  hooks.message_end({ message: { role: "toolResult", toolName: "edit", isError: false, content: [{ type: "text", text: "edited" }] } });
+  assert.equal(hooks.tool_call({ toolName: "read", input: {} }), undefined);
+});
+
+test("insufficientEvidence grants a bounded grace window before requiring a hypothesis again", async () => {
+  writeFileSync(settingsPath, JSON.stringify({
+    mode: "skill", storage: "session", checkpointTokens: 1000, enforceTokens: 40000,
+    decisionCheckpoints: 2, decisionTokens: 4000, decisionMinTokens: 4000,
+  }));
+  const hooks = setup(undefined);
+  await save(hooks, { objective: "exp vs act", hypothesis: "cause A", next: "check 1" });
+  hooks.message_end({ message: { role: "toolResult", toolName: "read", content: [{ type: "text", text: "x".repeat(20000) }] } });
+  await save(hooks, { facts: "a.c:10", next: "check 2" });
+  assert.equal(hooks.tool_call({ toolName: "read", input: {} })?.block, true);
+
+  await save(hooks, { insufficientEvidence: "Need to check caller in b.c" });
+  assert.equal(hooks.tool_call({ toolName: "read", input: {} }), undefined);
+
+  await save(hooks, { facts: "b.c:1" });
+  await save(hooks, { facts: "b.c:2" });
+  const reBlocked = hooks.tool_call({ toolName: "read", input: {} });
+  assert.equal(reBlocked?.block, true);
+  assert.match(reBlocked.reason, /suspected cause in hypothesis/);
+});
+
+test("decision gate settings support environment overrides", async () => {
+  const { loadSettings } = await import("../settings.ts");
+  writeFileSync(settingsPath, '{"mode":"skill","decisionCheckpoints":5,"decisionTokens":60000,"decisionMinTokens":120000}');
+  const settings = loadSettings(agent, {
+    PI_INVESTIGATION_DECISION_CHECKPOINTS: "3",
+    PI_INVESTIGATION_DECISION_TOKENS: "32000",
+    PI_INVESTIGATION_DECISION_MIN_TOKENS: "80000",
+  });
+  assert.equal(settings.decisionCheckpoints, 3);
+  assert.equal(settings.decisionTokens, 32000);
+  assert.equal(settings.decisionMinTokens, 80000);
+  assert.throws(() => loadSettings(agent, { PI_INVESTIGATION_DECISION_CHECKPOINTS: "-1" }), /non-negative integer/);
+});

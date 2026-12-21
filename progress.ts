@@ -62,5 +62,9 @@ export function progress() {
       resolutionPercent: percent(archived - stats.unresolvedHypotheses, archived), signals,
     };
   }
-  return { add, save, metrics, stalled: () => recorded && total - lastResolution >= stallTokens };
+  return {
+    add, save, metrics,
+    stalled: () => recorded && total - lastResolution >= stallTokens,
+    sinceResolution: () => (recorded ? total - lastResolution : 0),
+  };
 }

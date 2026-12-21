@@ -15,6 +15,9 @@ const defaults = {
   autoReview: false,
   checkpointTokens: 8000,
   enforceTokens: 24000,
+  decisionCheckpoints: 4,
+  decisionTokens: 48000,
+  decisionMinTokens: 100000,
   triggerSkills: ["investigate"] as string[],
 };
 
@@ -84,6 +87,35 @@ export function loadSettings(agentDir: string, env = process.env) {
       throw new Error(`Expected a positive integer for ${key} in ${path}`);
     }
   }
+  let decisionCheckpoints = settings.decisionCheckpoints;
+  if (env.PI_INVESTIGATION_DECISION_CHECKPOINTS !== undefined) {
+    const parsed = Number(env.PI_INVESTIGATION_DECISION_CHECKPOINTS);
+    if (!Number.isSafeInteger(parsed) || parsed < 0) {
+      throw new Error("Expected a non-negative integer for PI_INVESTIGATION_DECISION_CHECKPOINTS");
+    }
+    decisionCheckpoints = parsed;
+  }
+  let decisionTokens = settings.decisionTokens;
+  if (env.PI_INVESTIGATION_DECISION_TOKENS !== undefined) {
+    const parsed = Number(env.PI_INVESTIGATION_DECISION_TOKENS);
+    if (!Number.isSafeInteger(parsed) || parsed < 0) {
+      throw new Error("Expected a non-negative integer for PI_INVESTIGATION_DECISION_TOKENS");
+    }
+    decisionTokens = parsed;
+  }
+  let decisionMinTokens = settings.decisionMinTokens;
+  if (env.PI_INVESTIGATION_DECISION_MIN_TOKENS !== undefined) {
+    const parsed = Number(env.PI_INVESTIGATION_DECISION_MIN_TOKENS);
+    if (!Number.isSafeInteger(parsed) || parsed < 0) {
+      throw new Error("Expected a non-negative integer for PI_INVESTIGATION_DECISION_MIN_TOKENS");
+    }
+    decisionMinTokens = parsed;
+  }
+  for (const [key, val] of [["decisionCheckpoints", decisionCheckpoints], ["decisionTokens", decisionTokens], ["decisionMinTokens", decisionMinTokens]] as const) {
+    if (!Number.isSafeInteger(val) || val < 0) {
+      throw new Error(`Expected a non-negative integer for ${key} in ${path}`);
+    }
+  }
   let triggerSkills = settings.triggerSkills;
   if (env.PI_INVESTIGATION_TRIGGER_SKILLS !== undefined) {
     triggerSkills = env.PI_INVESTIGATION_TRIGGER_SKILLS.split(",").map(s => s.trim()).filter(Boolean);
@@ -91,5 +123,5 @@ export function loadSettings(agentDir: string, env = process.env) {
   if (!Array.isArray(triggerSkills) || !triggerSkills.length || triggerSkills.some(s => typeof s !== "string" || !s.trim())) {
     throw new Error(`Expected a non-empty string array for triggerSkills in ${path}`);
   }
-  return { ...settings, mode, storage, checkpointTokens, enforceTokens, triggerSkills, deepseekGuide, checkReferences, autoReview };
+  return { ...settings, mode, storage, checkpointTokens, enforceTokens, decisionCheckpoints, decisionTokens, decisionMinTokens, triggerSkills, deepseekGuide, checkReferences, autoReview };
 }
